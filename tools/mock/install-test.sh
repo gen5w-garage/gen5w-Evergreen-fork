@@ -35,6 +35,18 @@
 #   MOCK_UPDATE=1           the uninstall is the first half of an update (NEMESIS has
 #                           staged the new version, here the same package again): ADB over
 #                           network stays as the install left it, for the new version (#17)
+#   MOCK_TOOLBOX=host       the hooks get the host's programs as well, as before the toolbox
+#                           stand-ins below (to compare a run with them and without)
+#
+# The head unit's toolbox: the hooks' PATH holds only the sandbox's folders, none of the host's.
+# mv, rm, cp, ln, chmod, mkdir and rmdir are stand-ins that take exactly the options the unit's
+# toolbox takes and fail as it does otherwise (tools/toolbox-stubs.sh: mv takes no options, so
+# "mv -f" fails); head, tail, wc, printf, sed, awk and the other programs the unit lacks say "not
+# found" (127). The rest of what the hooks call on the unit (cat, cmp, date, dd, grep, ls, sleep,
+# touch, ...) runs the host's program, and md5 takes files only. Every call the unit's toolbox
+# would refuse, and every program it lacks, is written to toolbox-refused.log in the sandbox,
+# even where a hook throws the error away, and fails the run. printf is a program in mksh but a
+# builtin in bash and dash: only MOCK_SH=mksh catches it.
 #
 # Needs: qemu-arm-static (runs the ARM lpatch), unzip, md5sum.
 set -e
@@ -98,7 +110,12 @@ esac
 E
 printf '#!/bin/sh\necho "$2" > %s/prop_$1\n' "$X" > "$X/stub/setprop"
 printf '#!/bin/sh\necho "TOAST: $*" >> %s/toasts\n' "$X" > "$X/stub/am"
-printf '#!/bin/sh\nmd5sum "$@"\n' > "$X/stub/md5"
+# md5: files only, as the unit's toolbox md5
+cat > "$X/stub/md5" <<'EOS'
+#!/bin/sh
+[ $# -gt 0 ] || { [ -z "$TOOLBOX_REFUSED" ] || echo md5 >> "$TOOLBOX_REFUSED"; echo "usage: md5 file ..." >&2; exit 1; }
+md5sum "$@"
+EOS
 printf '#!/bin/sh\nexit 0\n' > "$X/stub/chown"; cp "$X/stub/chown" "$X/stub/restorecon"
 printf '#!/bin/sh\ncase "$1" in get) cat %s/set_$3 2>/dev/null || echo null ;; put) echo "$4" > %s/set_$3 ;; delete) rm -f %s/set_$3 ;; esac\n' "$X" "$X" "$X" > "$X/stub/settings"
 [ "$MOCK_WIFI_ON" = 1 ] && echo 1 > "$X/set_wifi_on"
@@ -119,16 +136,44 @@ if [ "$MOCK_ANDROID_DOWN" = 1 ]; then
     cp "$X/stub/am" "$X/stub/pm"
 fi
 printf '#!/bin/sh\nexec qemu-arm-static %s/pkg/tools/lpatch "$@"\n' "$X" > "$X/stub/lpatch_q"
-chmod 755 "$X"/stub/*
+# the stubs run the host's programs: the hooks' PATH below has none of them
+for _s in "$X"/stub/* "$R/system/bin/dexopt" "$R/system/xbin/nemesis"; do
+    { head -n 1 "$_s"; echo "PATH=\"$PATH\"; export PATH"; tail -n +2 "$_s"; } > "$_s.new" && mv "$_s.new" "$_s"
+done
+chmod 755 "$X"/stub/* "$R/system/bin/dexopt" "$R/system/xbin/nemesis"
+
+# the head unit's toolbox (see above): its stand-ins, the programs it lacks, the host's for the rest
+TB=$X/toolbox
+REFUSED=$X/toolbox-refused.log
+if [ "$MOCK_TOOLBOX" = host ]; then
+    TBP="" HOOK_PATH=$PATH
+else
+    . "$(dirname "$0")/../toolbox-stubs.sh"
+    make_toolbox "$TB" mv rm cp ln chmod mkdir rmdir
+    make_tripwires "$TB" awk basename cut dirname expr find head md5sum od printf readlink sed seq \
+        sha1sum sha256sum sort stat tail tee timeout tr uniq wc xargs
+    for _c in cat cmp date dd df du grep id kill ls ps sleep sync touch uptime; do
+        _h=$(_tb_host "$_c") || continue
+        printf '#!/bin/sh\nexec %s "$@"\n' "$_h" > "$TB/$_c"; chmod 755 "$TB/$_c"
+    done
+    # NEMESIS's hook PATH, in the sandbox
+    TBP=$TB: HOOK_PATH=$R/data/nemesis/bin:$X/stub:$TB:$R/sbin:$R/vendor/bin:$R/system/sbin:$R/system/bin:$R/system/xbin
+fi
+# hook <script>: one of the package's hooks, in the current folder
+hook() { env PATH="$HOOK_PATH" TOOLBOX_REFUSED="$REFUSED" "$SH" "$1"; }
 
 # unpack the package and point its scripts at the sandbox instead of the real paths
 (cd "$X" && unzip -q "$ZIP" packages/wireless.carplay.aa.zip && unzip -q packages/wireless.carplay.aa.zip -d pkg)
 find "$X/pkg" -name '*.sh' | while read -r f; do
     sed -i -e "1s|^#!.*|#!/bin/sh|" -e "s|/system/|$R/system/|g" -e "s|/data/|$R/data/|g" \
         -e "s|/storage/|$R/storage/|g" -e "s|/sys/class/|$R/sys/class/|g" -e "s|/mnt/media_rw/|$R/mnt/media_rw/|g" \
-        -e "s|^export PATH=|export PATH=$X/stub:|" \
-        -e "s|^export PATH=$X/stub:$R/data/nemesis/bin:|export PATH=$R/data/nemesis/bin:$X/stub:|" \
-        -e "s|^\(export PATH=.*\)$|\1:/usr/bin:/bin|" "$f"
+        -e "s|^export PATH=|export PATH=$X/stub:$TBP|" \
+        -e "s|^export PATH=$X/stub:$TBP$R/data/nemesis/bin:|export PATH=$R/data/nemesis/bin:$X/stub:$TBP|" "$f"
+    if [ "$MOCK_TOOLBOX" = host ]; then
+        sed -i -e "s|^\(export PATH=.*\)$|\1:/usr/bin:/bin|" "$f"
+    else
+        sed -i -e "/^export PATH=/s|:/sbin:|:$R/sbin:|" -e "/^export PATH=/s|:/vendor/bin:|:$R/vendor/bin:|" "$f"
+    fi
 done
 [ "$MOCK_WIFI_CLIENT" = 1 ] && MOCK_USB_DESCRIPTOR=1 && : > "$R/storage/usb0/LEAFIA-WIFI-CLIENT"
 [ "$MOCK_NO_EV" = 1 ] && MOCK_USB_DESCRIPTOR=1 && : > "$R/storage/usb0/EVERGREEN-NO-EV"
@@ -150,8 +195,8 @@ stage() { rm -rf "$STAGE"; mkdir -p "$STAGE"; cp -R "$X/pkg/." "$STAGE/"; }
 stage
 cd "$X/pkg"; export LPATCH="$X/stub/lpatch_q"
 ok=1
-if "$SH" scripts/pre.sh > "$X/pre.log" 2>&1; then
-    "$SH" scripts/post.sh > "$X/post.log" 2>&1 || true
+if hook scripts/pre.sh > "$X/pre.log" 2>&1; then
+    hook scripts/post.sh > "$X/post.log" 2>&1 || true
     if grep -q 'all parts installed' "$X/post.log"; then
         echo "INSTALL OK $(grep -o -E "(full|basic) mode[^)]*" "$X/post.log" | head -1)"
         if [ -e "$STAGE" ]; then echo "NEMESIS stage left after the reboot: an uninstall would look like an update"; ok=0; fi
@@ -187,7 +232,7 @@ if "$SH" scripts/pre.sh > "$X/pre.log" 2>&1; then
     _aa=com.hkmc.software.connectivity.androidauto_wireless.xml
     if [ -f "$SRC/etc/permissions/$_aa" ] && ! grep -q "^-.*$_aa" "$SRC/onebin/$TD/featurexml.cfg" 2>/dev/null; then _keep=1; else _keep=0; fi
     [ "$MOCK_UPDATE" = 1 ] && stage
-    "$SH" scripts/preun.sh > "$X/preun.log" 2>&1 || true
+    hook scripts/preun.sh > "$X/preun.log" 2>&1 || true
     if [ $_keep = 1 ]; then
         echo "Android Auto's saved Bluetooth address after uninstall (feature was on before the install): $([ -f "$_key" ] && echo kept || echo removed)"
         [ -f "$_key" ] || ok=0
@@ -225,6 +270,11 @@ if "$SH" scripts/pre.sh > "$X/pre.log" 2>&1; then
 else
     echo "PREINSTALL REFUSED"; grep -h -E 'FAIL|basic mode' "$X/pre.log" | head -5; ok=0
 fi
+if [ -s "$REFUSED" ]; then
+    echo "toolbox: $(wc -l < "$REFUSED" | tr -d ' ') call(s) the head unit's toolbox refuses or lacks (toolbox-refused.log):"
+    sed 's/^/    /' "$REFUSED"; ok=0
+fi
+echo "toolbox: $([ "$MOCK_TOOLBOX" = host ] && echo "the host's programs (MOCK_TOOLBOX=host)" || echo "the head unit's (stand-ins)")"
 echo "shell $SH, nemesis ${MOCK_NEMESIS:-before 1.15}, android $([ "$MOCK_ANDROID_DOWN" = 1 ] && echo down || echo up)"
 echo "sandbox (logs: pre.log post.log preun.log): $X"
 [ $ok = 1 ]

@@ -68,7 +68,10 @@ MOCK_SH=mksh MOCK_NEMESIS=1.15 tools/mock/install-test.sh dist/Evergreen_Wireles
 
 List your test cars in `tools/mock/cars.local` (git-ignored) and run them all with
 `tools/mock/matrix.sh dist/Evergreen_Wireless_CarPlay_AA.zip`. Run the hooks with `MOCK_SH=mksh`: the head
-unit's shell lacks commands your desktop shell has (`printf`, `tail`, ...).
+unit's shell lacks commands your desktop shell has (`printf`, `tail`, ...). The hooks see none of your
+computer's programs: `mv`, `rm`, `cp`, `ln`, `chmod`, `mkdir` and `rmdir` take only the options the head unit's
+toolbox takes (`mv` none, so `mv -f` fails as it does there), and `sed`, `head`, `wc` and the like aren't
+found. Each such call fails the run and is listed, even where a hook throws the error away.
 
 ## Adding a car
 

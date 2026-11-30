@@ -21,6 +21,7 @@ while read -r prod region stock; do
     if out=$("$HERE/install-test.sh" "$ZIP" "$prod" "$region" "$stock" 2>&1); then r=PASS; else r=FAIL; fail=1; fi
     printf '%-4s %-34s %s | %s\n' "$r" "$prod" "$(echo "$out" | grep -E '^(INSTALL|PREINSTALL)' | head -1)" \
         "$(echo "$out" | grep -E '^UNINSTALL' | head -1)"
+    [ $r = FAIL ] && echo "$out" | grep -E '^toolbox: [0-9]|^    ' | sed 's/^/     /'
     [ $r = FAIL ] && echo "     $(echo "$out" | tail -1)"
 done < "$LIST"
 exit $fail
