@@ -14,8 +14,9 @@
 # (192.168.0.0/24, and link-local fe80::/10 for IPv6, which iPhones use for CarPlay),
 # accepting the same ports the stock firewall opens for wired CarPlay (either way,
 # as the stock rules do, but TCP from one of those source ports only when it isn't a
-# new connection), the port wireless Android Auto's phone connects to, and,
-# for IPv6, ICMPv6 (neighbour discovery). Nothing else
+# new connection), the port wireless Android Auto's phone connects to, replies to
+# connections the head unit itself opened (as the stock rules accept them on the wired
+# link), and, for IPv6, ICMPv6 (neighbour discovery). Nothing else
 # changes. The rules live in memory only: they are gone after a restart, and the
 # stock firewall can load or reload after this starts, so they are checked every
 # POLL_S seconds and put back when missing. Uninstall (scripts/preun.sh) takes them
@@ -66,6 +67,11 @@ present() {
     ipt "$1" -C $CHAIN -p udp -m udp --sport 7000 -j ACCEPT
 }
 
+# replied <4|6>: the rule for replies to the head unit's own connections is in our chain
+replied() {
+    ipt "$1" -C $CHAIN -m state --state ESTABLISHED,RELATED -j ACCEPT
+}
+
 # drop <4|6>: take our jump(s) and chain out
 drop() {
     local _n=0
@@ -82,6 +88,11 @@ apply() {
     drop "$_v"
     ipt "$_v" -N $CHAIN || return 1
     [ "$_v" = 6 ] && ipt 6 -A $CHAIN -p icmpv6 -j ACCEPT
+    # replies to connections the head unit itself opened: a phone's reset from a port that
+    # isn't in the list would otherwise be dropped, and the unit would wait out its timeout.
+    # An iptables without the state match leaves this rule out (replied() says so); the
+    # ports below don't depend on it.
+    ipt "$_v" -A $CHAIN -m state --state ESTABLISHED,RELATED -j ACCEPT
     for _x in dport sport; do
         for _p in tcp udp; do
             for _y in $PORTS; do
@@ -116,6 +127,7 @@ while true; do
             if ! present $v; then
                 if apply $v && present $v; then
                     log "IPv$v: stock whitelist firewall found, CarPlay ports opened on the hotspot"
+                    replied $v || log "IPv$v: this iptables has no state match: replies to the head unit's own connections stay closed"
                 else
                     log "IPv$v: could not put the hotspot rules in (will try again)"
                 fi

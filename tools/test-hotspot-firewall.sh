@@ -27,6 +27,8 @@ case "$op" in
   -A) grep -qx "chain $ch" "$f" || exit 1
       # an iptables without the tcp match's ! --syn refuses the rule ($f.nosyn)
       case "$rule" in *"! --syn"*) [ -f "$f.nosyn" ] && exit 1 ;; esac
+      # and one without the state match refuses that rule ($f.nostate)
+      case "$rule" in *"-m state "*) [ -f "$f.nostate" ] && exit 1 ;; esac
       echo "$ch $rule" >> "$f" ;;
   -I) n=$1; shift; rule="$*"; grep -qx "chain $ch" "$f" || exit 1
       { grep -vx "chain $ch" "$f" | grep -v "^$ch " || true; echo "chain $ch"; echo "$ch $rule"; grep "^$ch " "$f" || true; } > "$f.t"; mv "$f.t" "$f" ;;
@@ -66,6 +68,8 @@ ok "whitelist car: jump first in INPUT (IPv6, link-local only)" 'grep "^INPUT " 
 ok "CarPlay and Android Auto ports both ways, tcp and udp" '[ "$(grep -c "^EVG_HOTSPOT -p" "$T/v4")" = 32 ] && grep -qx "EVG_HOTSPOT -p tcp -m tcp --dport 7000 -j ACCEPT" "$T/v4" && grep -qx "EVG_HOTSPOT -p tcp -m tcp --dport 40515 -j ACCEPT" "$T/v4" && grep -qx "EVG_HOTSPOT -p udp -m udp --sport 5000:5001 -j ACCEPT" "$T/v4"'
 ok "TCP from a listed source port: replies only, so it can't reach other ports" 'replies v4 && replies v6'
 ok "ICMPv6 on IPv6 only" 'grep -q icmpv6 "$T/v6" && ! grep -q icmpv6 "$T/v4"'
+ok "replies to the head unit's own connections, IPv4 and IPv6, once each" '[ "$(grep -cx "EVG_HOTSPOT -m state --state ESTABLISHED,RELATED -j ACCEPT" "$T/v4")" = 1 ] && [ "$(grep -cx "EVG_HOTSPOT -m state --state ESTABLISHED,RELATED -j ACCEPT" "$T/v6")" = 1 ] && ! grep -q "no state match" "$T/out"'
+ok "that rule only in our chain, which only the hotspot's own addresses reach" '! grep -v "^EVG_HOTSPOT " "$T/v4" | grep -q "state"'
 ok "stock rules untouched" 'grep -qx "INPUT -j WLIST_IN" "$T/v4" && grep -qx "WLIST_IN -i wlan0 -j WL_WLAN0_IN" "$T/v4"'
 ok "logged" 'grep -q "IPv4: stock whitelist firewall found" "$T/out"'
 cp "$T/v4" "$T/v4.before"
@@ -74,7 +78,7 @@ ok "nothing added again when in place" 'cmp -s "$T/v4" "$T/v4.before"'
 # the stock firewall reloads: flushes INPUT and puts its own rules back
 echo 'grep -v "^INPUT -i wlan0" '"$T"'/v4 > '"$T"'/x; mv '"$T"'/x '"$T"'/v4' > "$T/onsleep"
 run 2
-ok "put back after the stock firewall reloads" '[ "$(grep -c "^INPUT -i wlan0 -s 192.168.0.0/24 -j EVG_HOTSPOT" "$T/v4")" = 1 ] && [ "$(grep -c "^EVG_HOTSPOT " "$T/v4")" = 32 ]'
+ok "put back after the stock firewall reloads" '[ "$(grep -c "^INPUT -i wlan0 -s 192.168.0.0/24 -j EVG_HOTSPOT" "$T/v4")" = 1 ] && [ "$(grep -c "^EVG_HOTSPOT " "$T/v4")" = 33 ]'
 sh -c "cd '$T' && FW_PASSES=1 '$SH' '$T/fw.sh' remove" > /dev/null 2>&1
 ok "remove: no jump and no chain left" '! grep -q EVG_HOTSPOT "$T/v4" && ! grep -q EVG_HOTSPOT "$T/v6"'
 ok "remove: stock rules kept" 'grep -qx "INPUT -j WLIST_IN" "$T/v4"'
@@ -111,6 +115,10 @@ rm -f "$T/v6.gone"
 stock; touch "$T/v4.nosyn" "$T/v6.nosyn"; run 1
 ok "an iptables that refuses ! --syn: not reported as opened, said and tried again" '! grep -q "CarPlay ports opened" "$T/out" && grep -q "could not put the hotspot rules in" "$T/out"'
 rm -f "$T/v4.nosyn" "$T/v6.nosyn"
+# an iptables without the state match: the ports are opened all the same, and it says once what is missing
+stock; touch "$T/v4.nostate" "$T/v6.nostate"; run 3
+ok "an iptables without the state match: ports opened, the missing rule said once, not tried again" 'grep -q "IPv4: stock whitelist firewall found, CarPlay ports opened" "$T/out" && [ "$(grep -c "IPv4: this iptables has no state match" "$T/out")" = 1 ] && [ "$(grep -c "^EVG_HOTSPOT -p" "$T/v4")" = 32 ] && ! grep -q "state" "$T/v4" && ! grep -q "could not put" "$T/out"'
+rm -f "$T/v4.nostate" "$T/v6.nostate"
 # the firewall appears only after the service starts (iptrules runs about 6 s after power-on)
 plain; echo "printf 'chain WLIST_IN\n' >> $T/v4" > "$T/onsleep"; run 2
 ok "firewall loaded after start: picked up on the next pass" 'grep -q "^INPUT -i wlan0 -s 192.168.0.0/24 -j EVG_HOTSPOT" "$T/v4"'
