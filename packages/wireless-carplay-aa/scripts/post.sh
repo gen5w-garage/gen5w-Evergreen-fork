@@ -21,6 +21,8 @@ for _p in $PARTS; do
             continue
         fi
     fi
+    # a post step can fail with some of its changes already made
+    [ "$_step" = post ] && _done="$_p $_done"
     log "FAIL: $(part_name $_p) did not install ($_step step) - undoing: ${_done:-nothing}"
     if [ -n "$_done" ] && ! uninstall_parts "$_done"; then
         log "FAIL: undo incomplete - see /data/nemesis/*.log before rebooting"

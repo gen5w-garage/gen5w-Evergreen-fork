@@ -35,6 +35,12 @@
 #   MOCK_UPDATE=1           the uninstall is the first half of an update (NEMESIS has
 #                           staged the new version, here the same package again): ADB over
 #                           network stays as the install left it, for the new version (#17)
+#   MOCK_FAIL_WRITE=<name>  an install that fails half way: the first copy to the /system
+#                           file of this name fails, as in a folder the remount can't make
+#                           writable or on a full filesystem. Passes when the failed install
+#                           left /system as stock, or said that it could not undo it
+#   MOCK_FAIL_ALWAYS=1      with MOCK_FAIL_WRITE: every copy to it fails while the install
+#                           runs, the undo's too
 #
 # Needs: qemu-arm-static (runs the ARM lpatch), unzip, md5sum.
 set -e
@@ -119,6 +125,22 @@ if [ "$MOCK_ANDROID_DOWN" = 1 ]; then
     cp "$X/stub/am" "$X/stub/pm"
 fi
 printf '#!/bin/sh\nexec qemu-arm-static %s/pkg/tools/lpatch "$@"\n' "$X" > "$X/stub/lpatch_q"
+if [ -n "$MOCK_FAIL_WRITE" ]; then
+    # the parts copy apps and libraries beside the target first (.ev6tmp, .lftmp)
+    cat > "$X/stub/cp" <<E
+#!/bin/sh
+for _dst; do :; done
+case "\$_dst" in
+ $R/system/*/$MOCK_FAIL_WRITE|$R/system/*/$MOCK_FAIL_WRITE.ev6tmp|$R/system/*/$MOCK_FAIL_WRITE.lftmp)
+    if [ "$MOCK_FAIL_ALWAYS" = 1 ] || [ ! -e $X/write.failed ]; then
+        echo "\$_dst" >> $X/write.failed
+        echo "cp: \$_dst: Read-only file system" >&2
+        exit 1
+    fi ;;
+esac
+exec $(command -v cp) "\$@"
+E
+fi
 chmod 755 "$X"/stub/*
 
 # unpack the package and point its scripts at the sandbox instead of the real paths
@@ -158,6 +180,22 @@ if "$SH" scripts/pre.sh > "$X/pre.log" 2>&1; then
     else
         echo "INSTALL FAILED"; grep -i 'fail' "$X/post.log" | head; ok=0
         rm -rf "$STAGE"
+        # what the failed install left behind, before the uninstall below; with
+        # MOCK_FAIL_WRITE the failure is the test, and what the log says of it must be true
+        (cd "$R" && find system -type f -exec md5sum {} \; | sort -k2) > "$X/failed.md5"
+        if grep -q 'unit is back to stock' "$X/post.log"; then
+            if diff "$X/before.md5" "$X/failed.md5" > "$X/failed.diff"; then
+                echo "FAILED INSTALL UNDONE -> identical to stock"
+                [ -s "$X/write.failed" ] && ok=1
+            else
+                echo "FAILED INSTALL: the log says back to stock, but /system differs:"
+                sed -n 's/^> [^ ]*  /    /p' "$X/failed.diff"
+            fi
+        elif grep -q 'undo incomplete' "$X/post.log"; then
+            echo "FAILED INSTALL NOT UNDONE, and the log says so"
+            [ -s "$X/write.failed" ] && ok=1
+        fi
+        rm -f "$X/stub/cp"
     fi
     if [ "$MOCK_ADB_TCP" = 1 ]; then
         _a=$(adb_props); echo "adb after install: $_a"; [ "$_a" = "enable=0 port=5555" ] || ok=0

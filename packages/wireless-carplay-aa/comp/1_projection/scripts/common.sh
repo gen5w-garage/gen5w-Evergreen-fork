@@ -543,13 +543,14 @@ apply_all() {
     apply_perm "$AA_XML" || return 1
     apply_perm "$CP_XML" || return 1
     # what this install does to the Wi-Fi client pieces, for restore_all (#17):
-    # wifi_client (client mode on), added.<xml> (a missing feature file added)
+    # wifi_client (client mode on), added.<xml> (a missing feature file added).
+    # Each is written before its change, so restore_all also undoes one that failed half way.
     rm -f "$BACKUP_DIR/wifi_client" "$BACKUP_DIR/added.$WIFI_XML" 2>/dev/null || true
     if wifi_client_wanted; then
+        putline 1 > "$BACKUP_DIR/wifi_client" 2>/dev/null || true
         set_prop_line "$BP" persist.wifi.state 3 || return 1
         apply_perm "$WIFI_XML" || return 1
         setprop persist.wifi.state 3 2>/dev/null || log "WARN: setprop persist.wifi.state failed"
-        putline 1 > "$BACKUP_DIR/wifi_client" 2>/dev/null || true
         log "Wi-Fi client on (LEAFIA-WIFI-CLIENT on the install drive): Wi-Fi menu and client + wireless mode"
     fi
     # Firmware without the hotspot feature (Korean) also lacks the Wi-Fi feature
@@ -558,8 +559,8 @@ apply_all() {
     if hotspot_was_removed; then
         [ -f "$BACKUP_DIR/perm.$HOTSPOT_XML.absent" ] && { apply_perm "$HOTSPOT_XML" || return 1; }
         if [ -f "$BACKUP_DIR/perm.$WIFI_XML.absent" ] && [ ! -f "$PERM/$WIFI_XML" ]; then
-            apply_perm "$WIFI_XML" || return 1
             putline 1 > "$BACKUP_DIR/added.$WIFI_XML" 2>/dev/null || true
+            apply_perm "$WIFI_XML" || return 1
         fi
     fi
     setprop persist.ium.support carplay 2>/dev/null || log "WARN: setprop persist.ium.support failed"

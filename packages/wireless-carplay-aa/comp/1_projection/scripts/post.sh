@@ -3,7 +3,8 @@ export PATH=/data/nemesis/bin:/sbin:/vendor/bin:/system/sbin:/system/bin:/system
 . ./scripts/common.sh
 
 log "postinstall wireless.projection"
-snapshot_all || exit 1
+# nothing is changed yet, and a snapshot that stopped half way is not one to restore from
+snapshot_all || { remove_backup_dir; exit 1; }
 if ! sys_rw; then
     log "FAIL: remount /system rw"
     exit 1
