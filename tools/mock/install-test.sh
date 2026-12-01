@@ -180,8 +180,21 @@ if "$SH" scripts/pre.sh > "$X/pre.log" 2>&1; then
         echo 3 > "$X/prop_persist.wifi.state"; echo 1 > "$X/set_wifi_on"
         echo "owner turned the Wi-Fi client on after the install"
     fi
+    # the Android Auto app's saved Bluetooth address: the uninstall removes it when it turns the Android Auto
+    # wireless feature off again, and keeps it on a unit that had the feature before the install
+    _key=$R/data/data/com.google.android.projection.sink/shared_prefs/local_bt_addr.xml
+    mkdir -p "${_key%/*}"; echo '<map><int name="key_index" value="700" /></map>' > "$_key"
+    _aa=com.hkmc.software.connectivity.androidauto_wireless.xml
+    if [ -f "$SRC/etc/permissions/$_aa" ] && ! grep -q "^-.*$_aa" "$SRC/onebin/$TD/featurexml.cfg" 2>/dev/null; then _keep=1; else _keep=0; fi
     [ "$MOCK_UPDATE" = 1 ] && stage
     "$SH" scripts/preun.sh > "$X/preun.log" 2>&1 || true
+    if [ $_keep = 1 ]; then
+        echo "Android Auto's saved Bluetooth address after uninstall (feature was on before the install): $([ -f "$_key" ] && echo kept || echo removed)"
+        [ -f "$_key" ] || ok=0
+    else
+        echo "Android Auto's saved Bluetooth address after uninstall (feature turned on by the install): $([ -f "$_key" ] && echo kept || echo removed)"
+        [ ! -f "$_key" ] && grep -q "^removed the Android Auto app's saved Bluetooth address" "$X/preun.log" || ok=0
+    fi
     (cd "$R" && find system -type f -exec md5sum {} \; | sort -k2) > "$X/after.md5"
     if [ "$MOCK_OWNER_WIFI" = 1 ]; then
         _w=$(grep -c 'etc/permissions/android.hardware.wifi.xml$' "$X/after.md5" || true)
