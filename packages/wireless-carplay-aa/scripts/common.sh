@@ -365,6 +365,31 @@ apps_release() {
     return 0
 }
 
+# The stock Android Auto app saves the head unit's Bluetooth address in AA_BT_FILE, encrypted with a key it cuts
+# from a text at a saved position. The text is longer while the Android Auto wireless feature is on, so a position
+# saved then can lie past the end of the shorter text, and the app then crashes whenever a phone connects, wired
+# too. An uninstall that turns the feature off again removes the file; the app saves the address again.
+AA_BT_FILE=/data/data/com.google.android.projection.sink/shared_prefs/local_bt_addr.xml
+P1_BACKUP=/data/nemesis/backup/wireless.projection
+# aa_feature_ours: the feature is on only because of this package (the unit had no feature file, or its
+# featurexml.cfg took the feature out at boot). Read from part 1's snapshot, so before that part is undone.
+aa_feature_ours() {
+    [ -f "$P1_BACKUP/perm.com.hkmc.software.connectivity.androidauto_wireless.xml.absent" ] && return 0
+    grep -q '^-.*androidauto_wireless\.xml' "$P1_BACKUP/featurexml.cfg" 2>/dev/null
+}
+aa_bt_key_reset() {
+    [ -f "$AA_BT_FILE" ] || return 0
+    rm -f "$AA_BT_FILE" 2>/dev/null
+    # root without capabilities cannot write in an app's folder; the app's own uid (system) can
+    [ -f "$AA_BT_FILE" ] && /system/xbin/nemesis root 1000 -c "rm -f $AA_BT_FILE" >/dev/null 2>&1
+    if [ -f "$AA_BT_FILE" ]; then
+        log "WARN: could not remove $AA_BT_FILE - if Android Auto crashes when a phone connects, remove it by hand"
+    else
+        log "removed the Android Auto app's saved Bluetooth address (the wireless feature goes off; the app saves it again)"
+    fi
+    return 0
+}
+
 ADB_FILE=/data/nemesis/wireless.carplay.aa.adb
 adb_net_fix() {
     [ "$(getprop persist.service.adb.tcp.enable)" = 1 ] || return 0
