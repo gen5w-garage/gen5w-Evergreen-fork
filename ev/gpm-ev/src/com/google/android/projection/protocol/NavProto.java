@@ -85,8 +85,11 @@ public final class NavProto {
 
     /**
      * Parses a NAVDUMP string. Returns null for kinds other than S/P.
-     * Throws on malformed hex, a length mismatch (Leafia truncation) or a
-     * protobuf error.
+     * Throws on malformed hex, a length mismatch or a protobuf error. One
+     * mismatch is taken: an S whose payload is shorter than its declared
+     * length (the hook hands over a long message's first bytes only, and a
+     * route with many stops is long). Its destinations are those that
+     * arrived whole, in order from the first.
      */
     public static Dump parse(String line) throws ParseException {
         if (line == null) {
@@ -111,11 +114,12 @@ public final class NavProto {
             throw new ParseException("bad length");
         }
         byte[] b = hex(s.substring(sp + 1).trim());
-        if (b.length != declared) {
+        boolean cut = kind == 'S' && b.length < declared;
+        if (b.length != declared && !cut) {
             throw new ParseException("length " + b.length + " != " + declared);
         }
         if (kind == 'S') {
-            return new Dump('S', parseNotification(b), null);
+            return new Dump('S', parseNotification(b, cut), null);
         }
         return new Dump('P', null, parseDistances(b));
     }
@@ -123,15 +127,34 @@ public final class NavProto {
     /** 0x8006 NavigationNotification body. */
     public static List<Destination> parseNotification(byte[] b)
             throws ParseException {
+        return parseNotification(b, false);
+    }
+
+    /**
+     * 0x8006 NavigationNotification body; with cut, b is the message's
+     * first bytes only, and reading ends at the field the cut falls in.
+     */
+    public static List<Destination> parseNotification(byte[] b, boolean cut)
+            throws ParseException {
         List<Destination> out = new ArrayList<Destination>();
         Reader r = new Reader(b, 0, b.length);
         while (r.more()) {
-            int tag = r.tag();
-            if (tag == ((2 << 3) | 2)) {
-                Reader d = r.sub();
+            Reader d = null;
+            try {
+                int tag = r.tag();
+                if (tag == ((2 << 3) | 2)) {
+                    d = r.sub();
+                } else {
+                    r.skip(tag);
+                }
+            } catch (ParseException e) {
+                if (cut) {
+                    break;
+                }
+                throw e;
+            }
+            if (d != null) {
                 out.add(parseDestination(d, out.size()));
-            } else {
-                r.skip(tag);
             }
         }
         return out;

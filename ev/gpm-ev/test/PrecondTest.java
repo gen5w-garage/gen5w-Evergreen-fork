@@ -259,13 +259,40 @@ public final class PrecondTest {
                 && two.destinations.get(1).index == 1);
 
 
+        // A long message arrives as its first bytes only: the stops that came whole count
+        String full = sMsg(new Object[] {
+            "s1", DC350_STOP, "s2", new int[] {61859, 240000, 600}, "s3", DC150, "end", null});
+        String fullHex = full.substring(full.indexOf(' ', 2) + 1);
+        int declared = fullHex.length() / 2;
+        for (int keep = declared - 1; keep >= 1; keep--) {
+            NavProto.Dump part = NavProto.parse("S " + declared + " " + fullHex.substring(0, 2 * keep));
+            int whole = part.destinations.size();
+            boolean ok = whole <= 3;
+            for (int i = 0; i < whole; i++) {
+                NavProto.Destination want = NavProto.parse(full).destinations.get(i), got = part.destinations.get(i);
+                ok &= got.index == i && got.hasStation == want.hasStation && got.maxPowerKw == want.maxPowerKw
+                        && got.chargeSeconds == want.chargeSeconds && got.departureWh == want.departureWh && got.key == want.key;
+            }
+            if (!ok) { check("cut after " + keep + " bytes: the whole stops, unchanged", false); break; }
+            if (keep == declared - 1) check("cut inside the last destination: the three stops before it", whole == 3);
+            if (keep == 1) check("cut to one byte: no destinations", whole == 0);
+        }
+        check("cut inside the first step: no destinations, no error",
+                NavProto.parse("S 69 0a300a0208").destinations.isEmpty());
         boolean threw = false;
         try {
-            NavProto.parse("S 69 0a300a0208");  // truncated by the logger
+            NavProto.parse("S 2 0a0208" + "00");  // more bytes than declared
         } catch (NavProto.ParseException e) {
             threw = true;
         }
-        check("length mismatch rejected", threw);
+        check("longer than declared rejected", threw);
+        threw = false;
+        try {
+            NavProto.parse("P 9 0a0208");  // a cut P is not taken
+        } catch (NavProto.ParseException e) {
+            threw = true;
+        }
+        check("a short P rejected", threw);
         threw = false;
         try {
             NavProto.parse("S 3 0a0501");  // field claims 5 bytes, has 1
@@ -570,6 +597,25 @@ public final class PrecondTest {
                 "65(40) 66(30) sleep10 62(2,3) sleep130"));
         check("getters follow the target", m.c.remainingMeters() == 40000
                 && m.c.isCharger() && m.c.chargerKw() == 150);
+
+        // a route with so many stops that only the first 600 bytes of its message arrive
+        Object[] many = new Object[2 * 31];
+        for (int i = 0; i < 30; i++) {
+            many[2 * i] = "Charger " + i + ", some street, some town";
+            many[2 * i + 1] = DC350_STOP;
+        }
+        many[60] = "Home";
+        String all = sMsg(many);
+        int sp = all.indexOf(' ', 2);
+        check("long route: its message is longer than 600 bytes", Integer.parseInt(all.substring(2, sp)) > 600);
+        Rig l = new Rig();
+        l.c.onNavStatus(1, l.t);
+        l.dump(all.substring(0, sp + 1 + 2 * 600));
+        l.dump(pMsg(new int[][] {{30000, 1200}}));
+        l.ticks(1);
+        check("long route: starts for the first charger", l.v.drain().equals(START_30_20));
+        check("long route: the first charger's values", l.c.isCharger() && l.c.chargerKw() == 350
+                && l.c.remainingMeters() == 30000);
     }
 
     static void testSessionStopAndChurn() throws Exception {
