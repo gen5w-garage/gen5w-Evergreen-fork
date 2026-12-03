@@ -2,7 +2,9 @@
 """Patch libautoreceiver_infobank.so for Android Auto EV features.
 
 Applies the three instruction patches designed in docs/RESEARCH.md section 5d on top
-of Leafia v1.0.5's patched library (md5 c08410a8d32a615b1aa805cd8a243d52):
+of Leafia v1.0.5's patched library (md5 c08410a8d32a615b1aa805cd8a243d52), or of
+Evergreen's build of it with the road-name cut helper fixed (md5
+afbfd0e6532b8c846a07bf00b3842488; only that helper differs):
 
   1. SensorType_IsValid (0x144ec2): cmp r0,#20 -> cmp r0,#22
      so a type-23 SensorRequest parses instead of being dropped.
@@ -34,7 +36,10 @@ from pathlib import Path
 
 from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB
 
-BASE_MD5 = "c08410a8d32a615b1aa805cd8a243d52"  # Leafia v1.0.5 library
+BASE_MD5S = {
+    "c08410a8d32a615b1aa805cd8a243d52": "Leafia v1.0.5 library",
+    "afbfd0e6532b8c846a07bf00b3842488": "the same with the road-name cut helper fixed",
+}
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_IN = ROOT / "private/car-current-leafia105/libautoreceiver_infobank.so"
@@ -97,8 +102,8 @@ def main() -> int:
     data = bytearray(src.read_bytes())
     md5 = hashlib.md5(data).hexdigest()
     print(f"input : {src}\n        md5 {md5}")
-    if md5 != BASE_MD5:
-        print(f"FATAL: expected Leafia v1.0.5 base md5 {BASE_MD5}, refusing.")
+    if md5 not in BASE_MD5S:
+        print(f"FATAL: expected a base md5 of {', '.join(BASE_MD5S)}, refusing.")
         return 1
 
     for off, old, new, _desc in PATCHES:

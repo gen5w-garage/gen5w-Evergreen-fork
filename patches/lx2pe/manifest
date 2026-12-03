@@ -6,4 +6,4 @@
 3_bridge code Iap2ServerApp universal/Iap2ServerApp.bridge.30a34f83.lpd 9e921518dc387c092c869351303552cb
 3_bridge app Iap2ServerApp lx2pe/Iap2ServerApp.bridge.lpd d0eff216b0a36db114bb70396b5fcd29
 3_bridge app HKMC_DiPO lx2pe/HKMC_DiPO.bridge.lpd 530185073c39bf77e53d2669e2c2a2f8
-2_tbt file libautoreceiver_infobank.so common/libautoreceiver_infobank.tbt.lpd c08410a8d32a615b1aa805cd8a243d52
+2_tbt file libautoreceiver_infobank.so common/libautoreceiver_infobank.tbt.lpd afbfd0e6532b8c846a07bf00b3842488

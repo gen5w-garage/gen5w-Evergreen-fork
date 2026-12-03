@@ -123,9 +123,11 @@ the Ioniq 5 US 260507 on 2026-11-04; to redo it (or for another car):
    - Evergreen's host `lpatch` (`cc -DHOST -O2 -o lpatch-host tools/lpatch/lpatch.c`).
 3. **Base:** rebuild Evergreen's turn-by-turn files from stock with `lpatch-host
    delta` (`patches/<set>/HKMC_GPM.tbt.lpd`, `patches/common/libautoreceiver_infobank.tbt.lpd`)
-   and check them against the manifest (GPM APK `0308224b…`, library `c08410a8…`
-   on 260507, the same base egmp-aa-ev-feat was built on).
-4. **Library:** `ev/tools/patch_library.py <tbt lib> <out>` (result `37cbe6bf…`).
+   and check them against the manifest (GPM APK `0308224b…` on 260507, the same base
+   egmp-aa-ev-feat was built on; library `afbfd0e6…`, which is egmp-aa-ev-feat's
+   `c08410a8…` with the road-name cut helper fixed).
+4. **Library:** `ev/tools/patch_library.py <tbt lib> <out>` (result `ff8c82e6…`;
+   `37cbe6bf…` from `c08410a8…`).
 5. **GPM:** `baksmali d --api 18` the turn-by-turn dex into
    `ev/private/car-current-leafia105/smali-gpm`, then `sh ev/gpm-ev/build.sh`,
    `ev/tools/patch_gpm_smali.py`, `smali a -j 1 --api 18 -o <dex> ev/build/gpm-smali`,
