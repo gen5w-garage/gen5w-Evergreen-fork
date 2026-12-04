@@ -15,6 +15,7 @@
 # Supported: Kia EV6 (CVEV) and Hyundai Ioniq 5 (NEEV) on 260507 firmware,
 # Kia K5 Hybrid Korea (DL3HEV.KOR) and Hyundai Ioniq 5 Korea (NEEV.KOR) on 260902 firmware.
 # Each part also checks the exact stock checksums before writing anything.
+# shellcheck disable=SC2034 # the scripts that source this file read its variables
 export PATH=/data/nemesis/bin:/sbin:/vendor/bin:/system/sbin:/system/bin:/system/xbin
 LOG=/data/nemesis/wireless.carplay.aa.log
 PARTS="1_projection 2_tbt 3_bridge 4_audio 5_menu"
@@ -128,6 +129,31 @@ log_wifi_client() {
             log "WARNING: the head unit's Wi-Fi client is on (wifi_on=$_v). Wireless CarPlay and Android Auto can drop every minute or two while it is; if they do, turn Wi-Fi off in the head unit's Wi-Fi settings."
             ;;
     esac
+    return 0
+}
+
+# Trace build (opt-in, for diagnosing turn-by-turn): EVERGREEN-TRACE on the install
+# drive sets TRACE_FLAG; then DiPO logs the raw CarPlay route guidance messages
+# (numbers only, e/LeafiaTrace) and svc/tbt-trace.sh writes the Leafia log lines to
+# TRACE_DIR, which the kit copies to its private logs. Installing without the marker
+# turns it off again; so does uninstalling.
+TRACE_FLAG=/data/nemesis/wireless.carplay.aa.trace
+TRACE_DIR=/data/nemesis/logs/evergreen-trace
+
+trace_setup() {
+    local _d
+    for _d in /storage/usb0 /storage/usb1 /storage/usb2 /mnt/media_rw/usb0 /mnt/media_rw/usb1 /mnt/media_rw/usb2; do
+        [ -f "$_d/EVERGREEN-TRACE" ] || continue
+        grep -q 'wireless\.carplay\.aa\.zip' "$_d/NEMESIS.data" 2>/dev/null || continue
+        if : > "$TRACE_FLAG"; then
+            log "EVERGREEN-TRACE on the install drive: turn-by-turn trace on (logs in $TRACE_DIR)"
+        else
+            log "WARN: could not turn the turn-by-turn trace on"
+        fi
+        return 0
+    done
+    [ -f "$TRACE_FLAG" ] && log "turn-by-turn trace off (no EVERGREEN-TRACE on the install drive)"
+    rm -f "$TRACE_FLAG"
     return 0
 }
 
@@ -313,6 +339,7 @@ apps_hold() {
     for _p in $HOLD_PKGS; do
         pm path "$_p" >/dev/null 2>&1 || continue
         # recorded before stopping, so a run that dies right after still starts it again
+        # shellcheck disable=SC2046 # echo joins the file's lines into one
         case " $(echo $(cat "$HOLD_FILE" 2>/dev/null)) " in *" $_p "*) ;; *) echo "$_p" >> "$HOLD_FILE" ;; esac
         if pm disable "$_p" >/dev/null 2>&1; then log "stopped $_p for the file swap"; else log "WARN: could not stop $_p"; fi
     done
@@ -334,6 +361,31 @@ apps_release() {
     else
         echo "$_left" > "$HOLD_FILE"
         toast "Some projection apps could not be started again. Run this install again to fix it."
+    fi
+    return 0
+}
+
+# The stock Android Auto app saves the head unit's Bluetooth address in AA_BT_FILE, encrypted with a key it cuts
+# from a text at a saved position. The text is longer while the Android Auto wireless feature is on, so a position
+# saved then can lie past the end of the shorter text, and the app then crashes whenever a phone connects, wired
+# too. An uninstall that turns the feature off again removes the file; the app saves the address again.
+AA_BT_FILE=/data/data/com.google.android.projection.sink/shared_prefs/local_bt_addr.xml
+P1_BACKUP=/data/nemesis/backup/wireless.projection
+# aa_feature_ours: the feature is on only because of this package (the unit had no feature file, or its
+# featurexml.cfg took the feature out at boot). Read from part 1's snapshot, so before that part is undone.
+aa_feature_ours() {
+    [ -f "$P1_BACKUP/perm.com.hkmc.software.connectivity.androidauto_wireless.xml.absent" ] && return 0
+    grep -q '^-.*androidauto_wireless\.xml' "$P1_BACKUP/featurexml.cfg" 2>/dev/null
+}
+aa_bt_key_reset() {
+    [ -f "$AA_BT_FILE" ] || return 0
+    rm -f "$AA_BT_FILE" 2>/dev/null
+    # root without capabilities cannot write in an app's folder; the app's own uid (system) can
+    [ -f "$AA_BT_FILE" ] && /system/xbin/nemesis root 1000 -c "rm -f $AA_BT_FILE" >/dev/null 2>&1
+    if [ -f "$AA_BT_FILE" ]; then
+        log "WARN: could not remove $AA_BT_FILE - if Android Auto crashes when a phone connects, remove it by hand"
+    else
+        log "removed the Android Auto app's saved Bluetooth address (the wireless feature goes off; the app saves it again)"
     fi
     return 0
 }

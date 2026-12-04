@@ -49,7 +49,9 @@ for t in qemu-arm-static unzip md5sum; do
     command -v $t > /dev/null || { echo "missing: $t" >&2; exit 2; }
 done
 ZIP=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); PROD=$2; TD=$3; SRC=$4
-SH=${MOCK_SH:-/bin/sh}
+# by its full path: the unit's /system/bin/sh becomes a link to it, and a bare name there
+# would point at system/bin/<name>
+SH=$(command -v "${MOCK_SH:-/bin/sh}") || { echo "no shell: ${MOCK_SH:-/bin/sh}" >&2; exit 2; }
 [ "$MOCK_OWNER_WIFI" = 1 ] && [ "$MOCK_WIFI_CLIENT" = 1 ] && { echo "MOCK_OWNER_WIFI and MOCK_WIFI_CLIENT: the package already turns the client on" >&2; exit 2; }
 X=$(mktemp -d "${TMPDIR:-/tmp}/mock-hu.XXXX"); R=$X/root
 mkdir -p "$R/data/nemesis" "$R/data/dalvik-cache" "$R/storage/usb0" "$R/sys/class/net" "$X/stub" "$X/pkg"
@@ -142,6 +144,7 @@ if [ "$MOCK_LEFTOVER_STOPPED" = 1 ]; then
     echo "com.daudio.app.dipo com.tcc.iap2server" > "$R/data/nemesis/wireless.carplay.aa.stopped"
     : > "$X/pm_disabled_com.daudio.app.dipo"; : > "$X/pm_disabled_com.tcc.iap2server"
 fi
+# shellcheck disable=SC2010 # file names the mock made
 stopped_left() { ls "$X" | grep '^pm_disabled_' | sed 's/^pm_disabled_//' | tr '\n' ' '; }
 [ "$MOCK_ADB_TCP" = 1 ] && echo 1 > "$X/prop_persist.service.adb.tcp.enable"
 adb_props() { echo "enable=$(cat "$X/prop_persist.service.adb.tcp.enable" 2>/dev/null) port=$(cat "$X/prop_persist.adb.tcp.port" 2>/dev/null)"; }
@@ -187,8 +190,21 @@ if "$SH" scripts/pre.sh > "$X/pre.log" 2>&1; then
         echo 1 > "$X/set_phoneprojection_setting_enable_wireless"
         echo "head unit rewrote its projection settings after the install (wired CarPlay off)"
     fi
+    # the Android Auto app's saved Bluetooth address: the uninstall removes it when it turns the Android Auto
+    # wireless feature off again, and keeps it on a unit that had the feature before the install
+    _key=$R/data/data/com.google.android.projection.sink/shared_prefs/local_bt_addr.xml
+    mkdir -p "${_key%/*}"; echo '<map><int name="key_index" value="700" /></map>' > "$_key"
+    _aa=com.hkmc.software.connectivity.androidauto_wireless.xml
+    if [ -f "$SRC/etc/permissions/$_aa" ] && ! grep -q "^-.*$_aa" "$SRC/onebin/$TD/featurexml.cfg" 2>/dev/null; then _keep=1; else _keep=0; fi
     [ "$MOCK_UPDATE" = 1 ] && stage
     "$SH" scripts/preun.sh > "$X/preun.log" 2>&1 || true
+    if [ $_keep = 1 ]; then
+        echo "Android Auto's saved Bluetooth address after uninstall (feature was on before the install): $([ -f "$_key" ] && echo kept || echo removed)"
+        [ -f "$_key" ] || ok=0
+    else
+        echo "Android Auto's saved Bluetooth address after uninstall (feature turned on by the install): $([ -f "$_key" ] && echo kept || echo removed)"
+        [ ! -f "$_key" ] && grep -q "^removed the Android Auto app's saved Bluetooth address" "$X/preun.log" || ok=0
+    fi
     (cd "$R" && find system -type f -exec md5sum {} \; | sort -k2) > "$X/after.md5"
     if [ "$MOCK_OWNER_WIFI" = 1 ]; then
         _w=$(grep -c 'etc/permissions/android.hardware.wifi.xml$' "$X/after.md5" || true)
@@ -220,6 +236,7 @@ if "$SH" scripts/pre.sh > "$X/pre.log" 2>&1; then
         fi
     fi
     _l=$(stopped_left); [ -z "$_l" ] || if [ "$MOCK_ANDROID_DOWN" = 1 ]; then echo "apps still stopped after uninstall (Android down: started on the next run with Android up): $_l"; else echo "apps left stopped after uninstall: $_l"; ok=0; fi
+    # shellcheck disable=SC2010 # file names the mock made
     _left=$(ls "$R/data/dalvik-cache" | grep '^system@app@' | tr '\n' ' ')
     [ -z "$_left" ] || { echo "dalvik cache left after uninstall: $_left"; ok=0; }
     if diff -q "$X/before.md5" "$X/after.md5" > /dev/null; then

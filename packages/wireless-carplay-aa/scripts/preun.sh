@@ -6,10 +6,15 @@ log "preuninstall wireless.carplay.aa"
 check_addons || exit 1
 _rev=$(installed_parts_rev)
 log "undoing: $_rev"
+_aa_off=""
+aa_feature_ours && _aa_off=1
 apps_hold "$_rev"
 uninstall_parts "$_rev" || exit 1
+[ -n "$_aa_off" ] && aa_bt_key_reset
 apps_release
 rm -f "$PARTS_FILE"
+# the turn-by-turn trace (EVERGREEN-TRACE): the new version decides again on an update
+rm -f "$TRACE_FLAG"
 # the hotspot firewall rules (memory only; on an update the new version's service
 # puts them back within seconds)
 sh ./svc/hotspot-firewall.sh remove && log "hotspot firewall rules taken out (if there were any)"
