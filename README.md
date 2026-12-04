@@ -31,7 +31,13 @@ On supported EVs (so far the Hyundai Ioniq 5, US and Canada, on 260507 and 26090
 - **EV drive logs** that you can copy to a USB drive (create a folder named `egmp-aa-ev-logs` on the drive).
 
 ### For EV drivers (CarPlay with Apple Maps) *(in testing)*
-On the same cars, Evergreen includes [egmp-carplay-ev-routing](https://github.com/isaacwisdom/egmp-carplay-ev-routing): the head unit tells the iPhone the car is electric, with its charging connectors, and keeps sending the live battery level and range, so **Apple Maps can plan charging stops and show your battery level on arrival**. If Apple Maps doesn't offer EV routing after installing, remove the car under CarPlay on the iPhone (Settings > General > CarPlay) and connect again.
+On the same cars, Evergreen includes [egmp-carplay-ev-routing](https://github.com/isaacwisdom/egmp-carplay-ev-routing): the head unit tells the iPhone the car is electric, with its charging connectors, and keeps sending the live battery level and range, so **Apple Maps can plan charging stops and show your battery level on arrival**. To turn it on after installing:
+
+1. Connect CarPlay.
+2. On the iPhone, open Apple Maps, tap your picture or initials next to the search field, then **Vehicles**, and add the car it found (or select it if it's already listed).
+3. Pick the car when you plan driving directions. Maps then shows your battery level now and on arrival, and plans charging stops when the trip needs them.
+
+If the car isn't listed under Vehicles, remove it on both sides (the iPhone from the head unit's Bluetooth devices; the car from the iPhone's Bluetooth and CarPlay settings), pair again and repeat the steps.
 
 Don't want the EV features (Android Auto and CarPlay)? Put an empty file named `EVERGREEN-NO-EV` next to `NEMESIS.data` on the install drive.
 
