@@ -229,6 +229,8 @@ if hook scripts/pre.sh > "$X/pre.log" 2>&1; then
     hook scripts/post.sh > "$X/post.log" 2>&1 || true
     if grep -q 'all parts installed' "$X/post.log"; then
         echo "INSTALL OK $(grep -o -E "(full|basic) mode[^)]*" "$X/post.log" | head -1)"
+        # what the install left in /system, to compare two builds' installs (installed.md5)
+        (cd "$R" && find system -type f -exec md5sum {} \; | sort -k2) > "$X/installed.md5"
         if [ -e "$STAGE" ]; then echo "NEMESIS stage left after the reboot: an uninstall would look like an update"; ok=0; fi
     else
         echo "INSTALL FAILED"; grep -i 'fail' "$X/post.log" | head; ok=0

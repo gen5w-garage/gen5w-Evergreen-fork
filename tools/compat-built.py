@@ -161,6 +161,22 @@ def main():
             add_release(tag)
         return
     check = '--check' in sys.argv[1:]
+    # a patch used both by a set's "code" line and by the universal build must expect
+    # the same result in both places (a rebuilt universal patch updates both)
+    uni_want = {}
+    up = os.path.join(PATCHES, 'universal', 'manifest')
+    if os.path.exists(up):
+        for l in open(up):
+            p = l.split()
+            if len(p) == 6 and not p[0].startswith('#'):
+                uni_want[p[4]] = p[5]
+    bad = []
+    for d in sorted(os.listdir(PATCHES)):
+        for part, kind, name, patch, md5 in manifest_lines(os.path.join(PATCHES, d, 'manifest')):
+            if kind == 'code' and patch in uni_want and uni_want[patch] != md5:
+                bad.append('%s/manifest: %s gives %s, patches/universal/manifest says %s' % (d, patch, md5, uni_want[patch]))
+    if bad:
+        sys.exit('\n'.join(bad))
     sets = {}
     for l in open(os.path.join(PATCHES, 'cars')):
         p = l.split()

@@ -28,8 +28,21 @@ rm -f "$STAGE/inner/README.md"
 mkdir -p "$STAGE/inner/tools" "$STAGE/inner/recipes"
 cp "$ROOT/tools/lpatch/lpatch" "$STAGE/inner/tools/lpatch"
 cp "$ROOT"/recipes/*.recipe "$STAGE/inner/recipes/"
-cp -R "$ROOT/patches" "$STAGE/inner/patches"
-rm -f "$STAGE/inner/patches/README.md"
+# patches: only the sets the cars table reaches (sets kept in the repo but not listed,
+# like the Korean K5 Hybrid and Ioniq 5, can't be installed), the shared common/ and
+# universal/ folders, and any set their manifests take patches from (ev6_ca uses ev6/)
+mkdir -p "$STAGE/inner/patches"
+cp "$ROOT/patches/cars" "$STAGE/inner/patches/"
+SETS="common universal $(awk '!/^#/ && NF >= 2 {print $2}' "$ROOT/patches/cars" | sort -u)"
+for s in $SETS; do
+    for f in "$ROOT/patches/$s"/*; do
+        case "$f" in *.lpd) ;; *) [ -f "$f" ] && SETS="$SETS $(awk '!/^#/ {for (i = 1; i <= NF; i++) if ($i ~ /\.lpd$/) {sub(/\/.*/, "", $i); print $i}}' "$f")" ;; esac
+    done
+done
+for s in $(echo "$SETS" | tr ' ' '\n' | sort -u); do
+    [ -d "$ROOT/patches/$s" ] || { echo "build-package: patches/$s is referenced but missing" >&2; exit 1; }
+    cp -R "$ROOT/patches/$s" "$STAGE/inner/patches/$s"
+done
 # which source this package was built from; logged at install, read by the Leafia kit
 echo "$(git -C "$ROOT" describe --always --dirty 2>/dev/null || echo unknown) $(date -u +%Y-%m-%d)" > "$STAGE/inner/BUILD"
 mkdir -p "$STAGE/outer/packages"
