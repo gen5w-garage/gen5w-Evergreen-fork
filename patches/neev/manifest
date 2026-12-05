@@ -5,6 +5,7 @@
 3_bridge app Iap2ServerApp neev/Iap2ServerApp.bridge.lpd d0eff216b0a36db114bb70396b5fcd29
 3_bridge app HKMC_DiPO neev/HKMC_DiPO.bridge.lpd 390af783de7842fdc121cc680febe58e
 2_tbt file libautoreceiver_infobank.so common/libautoreceiver_infobank.tbt.lpd c08410a8d32a615b1aa805cd8a243d52
+2_tbt+ev code HKMC_GPM universal/HKMC_GPM.ev.fcd92857.lpd 663f430f2fc21f5008ced10acb4aaa1c
 2_tbt+ev app HKMC_GPM neev/HKMC_GPM.ev.lpd 514e68db4b9f98a2a7646355dc83b775
 2_tbt+ev file libautoreceiver_infobank.so common/libautoreceiver_infobank.ev.lpd 37cbe6bfe7462444ca1f6d88013383d9
 2_tbt+ev file libiap2session.so common/libiap2session.ev.lpd b32703e6d702009da1cca02f4088ad58
