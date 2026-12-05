@@ -10,6 +10,7 @@ final class LeafiaCarPlayEvProfiles {
     static String[] forProduct(String product) {
         if (product == null) return null;
         if (product.startsWith("NEEV23.")) return new String[] {"ioniq5", IONIQ5};
+        if (product.startsWith("NEEV23SE.")) return new String[] {"ioniq5", IONIQ5};
         if (product.startsWith("NEEV.")) return new String[] {"ioniq5", IONIQ5};
         if (product.startsWith("CVEV.")) return new String[] {"ev6", EV6};
         return null;

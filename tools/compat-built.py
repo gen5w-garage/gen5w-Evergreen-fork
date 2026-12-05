@@ -5,7 +5,8 @@ usage: compat-built.py [--check]
 
 For each car on the compatibility page, "built" lists the md5 of every file our
 package installs on it (from patches/<set>/manifest and patches/common/optional;
-"code" lines are left out, as their result APK depends on the car's own stock APK),
+"code" lines only where patches/universal/results knows the APK they give from the
+set's stock APK),
 so the page can tell a unit that already runs Leafia from one with unknown files.
 The cars table (patches/cars) maps the car's product prefix to its patch set.
 With --check nothing is written; it exits 1 if compat.json is out of date (CI).
@@ -29,15 +30,43 @@ def manifest_lines(path):
     return out
 
 
+def code_results():
+    """{(stock APK md5, dex md5): APK md5} from patches/universal/results"""
+    out = {}
+    path = os.path.join(PATCHES, 'universal', 'results')
+    if os.path.exists(path):
+        for l in open(path):
+            p = l.split()
+            if len(p) == 3 and not p[0].startswith('#'):
+                out[(p[0], p[1])] = p[2]
+    return out
+
+
+def stock_md5s(patch_set):
+    out = {}
+    path = os.path.join(PATCHES, patch_set, 'stock')
+    if os.path.exists(path):
+        for l in open(path):
+            p = l.split()
+            if len(p) == 2 and not p[0].startswith('#'):
+                out[p[0]] = p[1]
+    return out
+
+
 def built_for(patch_set):
     built = {}
     lines = manifest_lines(os.path.join(PATCHES, patch_set, 'manifest'))
     lines += manifest_lines(os.path.join(PATCHES, 'common', 'optional'))
+    results, stock = code_results(), stock_md5s(patch_set)
     for part, kind, name, _patch, md5 in lines:
         if kind == 'code':
             # built from the car's own .odex: the md5 is of the dex, not of the APK
-            # the car ends up with (that depends on its stock APK)
-            continue
+            # the car ends up with (that depends on its stock APK); listed only when
+            # patches/universal/results knows the result for this set's stock APK
+            apk = results.get((stock.get('%s.apk' % name), md5))
+            if apk is None:
+                continue
+            kind, md5 = 'app', apk
         f = '/system/app/%s.apk' % name if kind == 'app' else '/system/lib/%s' % name
         if md5 not in built.setdefault(f, []):
             built[f].append(md5)

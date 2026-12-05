@@ -57,7 +57,7 @@
     return-object p0
 
     :cond_1a
-    const-string v1, "NEEV."
+    const-string v1, "NEEV23SE."
 
     .line 13
     invoke-virtual {p0, v1}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
@@ -75,14 +75,32 @@
     return-object p0
 
     :cond_29
-    const-string v1, "CVEV."
+    const-string v1, "NEEV."
 
     .line 14
     invoke-virtual {p0, v1}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
 
+    move-result v1
+
+    if-eqz v1, :cond_38
+
+    new-array p0, v6, [Ljava/lang/String;
+
+    aput-object v3, p0, v5
+
+    aput-object v2, p0, v4
+
+    return-object p0
+
+    :cond_38
+    const-string v1, "CVEV."
+
+    .line 15
+    invoke-virtual {p0, v1}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
+
     move-result p0
 
-    if-eqz p0, :cond_3c
+    if-eqz p0, :cond_4b
 
     new-array p0, v6, [Ljava/lang/String;
 
@@ -96,6 +114,6 @@
 
     return-object p0
 
-    :cond_3c
+    :cond_4b
     return-object v0
 .end method
