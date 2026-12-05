@@ -73,6 +73,7 @@ build_one() {
     if [ "$_kind" != code ] && [ -s "$_out" ] && [ "$(lp_md5 "$_out")" = "$_want" ]; then
         return 0
     fi
+    ui_status "Building $(app_title "$_name")"
     rm -f "$_out" "$_tmp" 2>/dev/null
     if [ "$_kind" = code ]; then
         _src=$(stock_src "/system/app/$_name.apk")

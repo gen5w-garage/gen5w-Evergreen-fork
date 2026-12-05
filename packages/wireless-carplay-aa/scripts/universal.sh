@@ -43,6 +43,7 @@ uni_line() {
 uni_build_app() {
     local _code="$BUILD_DIR/$2.code.dex" _dex="$BUILD_DIR/classes.dex" _out="$BUILD_DIR/$1/$2.apk"
     mkdir -p "$BUILD_DIR/$1" || return 1
+    ui_status "Building $(app_title "$2")"
     rm -f "$_dex" "$_out" 2>/dev/null
     "$(lp_bin)" odexdex "$(stock_src "/system/app/$2.odex")" "$_code" >> "$LOG" 2>&1 || return 1
     if ! "$(lp_bin)" delta "patches/$3" "$_code" "$_dex" >> "$LOG" 2>&1; then

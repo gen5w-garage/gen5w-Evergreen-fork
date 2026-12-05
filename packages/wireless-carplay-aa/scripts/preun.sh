@@ -26,5 +26,6 @@ else
     adb_net_restore
 fi
 sync
+ui_status "Removed, restart to finish"
 log "all parts back to stock - reboot the head unit to finish"
 exit 0

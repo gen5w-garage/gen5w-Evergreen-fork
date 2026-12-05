@@ -95,6 +95,8 @@ See the [compatibility page](https://zpoon.github.io/gen5w-Evergreen/) for the f
 
 **Updating:** with NEMESIS 1.16 or newer, install the new version over the old one.
 **Uninstalling:** in NEMESIS Manager go to My Packages → Uninstall, then restart.
+**Following the install:** with NEMESIS 1.17 or newer, Package Manager shows which part is being built or installed while it runs.
+**Using NEMESIS's own projection packages?** NEMESIS 1.17's Enhanced Projection, CarPlay & Android Auto and turn-by-turn packages change the same files as Evergreen. Uninstall them first; the two can't be installed together.
 
 **Coming from HMG Leafia Plus?** Evergreen replaces it. Uninstall Leafia in NEMESIS Manager and restart first.
 **Using HMG-API's wireless CarPlay/AA mod?** Turn that mod off first, since both change the same files.
@@ -106,6 +108,7 @@ See the [compatibility page](https://zpoon.github.io/gen5w-Evergreen/) for the f
 - **Won't connect after installing?** Restart the head unit. If that doesn't help, pair again from scratch: on the phone, forget the car in CarPlay/Android Auto, Bluetooth and Wi-Fi; on the car, delete the phone.
 - **Turning the car off and on doesn't restart the head unit.** For a real restart, switch off, open the driver's door and wait for the screen to go dark, or hold the power button for about 10 seconds.
 - **Install interrupted?** Just run it again.
+- **Head unit won't start after an install or update?** Use the [recovery stick](docs/downloads/evergreen-recovery-stick.zip) (needs NEMESIS 1.17.2 or newer): unzip it onto an empty USB drive, plug it in and start the car. It uninstalls Evergreen, which puts every file back to stock, and restarts the head unit. Take the drive out after the restart.
 - **Watch the 12 V battery on an EV.** It only charges while the car is in Ready, so keep the car in Ready for long installs or tests.
 - **"Activate" or Kia Connect prompts** come from the car's connected services, not from Evergreen.
 
