@@ -57,6 +57,16 @@ stock_src() {
     echo "$1"
 }
 
+# pinned_sum <file>: its md5 in the car's stock list (BUILD_PINS, set by build_payloads), or nothing
+pinned_sum() {
+    local _n _s
+    [ -n "$BUILD_PINS" ] && [ -s "$BUILD_PINS" ] || return 0
+    while read -r _n _s; do
+        [ "$_n" = "$1" ] && { echo "$_s"; return 0; }
+    done < "$BUILD_PINS"
+    return 0
+}
+
 # build_one <part> <kind> <name> <patch> <md5> [optional]: rebuild one file into
 # $BUILD_DIR/<part>/ (an optional one logs a mismatch as a skip, not a failure)
 build_one() {
@@ -79,6 +89,14 @@ build_one() {
         _src=$(stock_src "/system/app/$_name.apk")
         _odex=$(stock_src "/system/app/$_name.odex")
         _code="$BUILD_DIR/$_name.code.dex"
+        # the same code can sit in another odex (another framework's checksums in its
+        # header); the parts' stock check would then refuse the install, so a set's code
+        # line, like its app line, builds only from the odex the set pins (basic mode otherwise)
+        _pin=$(pinned_sum "$_name.odex")
+        if [ -n "$_pin" ] && [ "$(lp_md5 "$_odex")" != "$_pin" ]; then
+            log "$_f $_odex is not the stock file this car's set pins"
+            return 1
+        fi
         if ! "$(lp_bin)" odexdex "$_odex" "$_code" >> "$LOG" 2>&1; then
             rm -f "$_code"
             log "$_f $_odex is missing or not an odex"
@@ -173,6 +191,8 @@ build_payloads() {
         return 0
     fi
     _m="patches/$_v/manifest"
+    # the car's pinned stock files: a "code" line takes only the odex this set pins
+    BUILD_PINS="patches/$_v/stock"
     if [ ! -s "$_m" ]; then
         log "FAIL: missing $_m"
         return 1
@@ -224,6 +244,15 @@ build_payloads() {
         elif [ "$_kind" != code ]; then
             return 1
         fi
+    done < "$_m"
+    # every file the manifest names must have been built by one of its lines: a file whose
+    # only lines are "code" lines that didn't fit is a mismatch like an app line's (basic mode)
+    while read -r _part _kind _name _patch _want; do
+        [ -n "$_part" ] || continue
+        case "$_part" in \#* | *+ev) continue ;; esac
+        case "$_done" in *" $_part/$_name "*) continue ;; esac
+        log "FAIL: no line of $_m builds $_part/$_name on this unit"
+        return 1
     done < "$_m"
     echo $_ev > "$BUILD_DIR/ev"
     # a set without a library line (the car's Android Auto library has no patch yet):

@@ -3,7 +3,7 @@
 # +ev manifest lines replace the plain line for the same part and file unless
 # EVERGREEN-NO-EV is next to our NEMESIS.data on the install drive; a set with no
 # +ev lines builds as before; a "code" line that doesn't fit falls back to the next
-# line for the same file. The EV builds of files that also have a plain line (GPM and
+# line for the same file, and a file none of whose lines fit fails the build. The EV builds of files that also have a plain line (GPM and
 # the Android Auto library) go in all together or not at all; a file with only an EV
 # line (CarPlay EV routing's libiap2session.so) goes in on its own if it fits, else it
 # stays stock. Neither takes the other out or stops the build.
@@ -167,4 +167,18 @@ run
 check "EVERGREEN-NO-EV leaves out both EV features" \
     "2_tbt/HKMC_DiPO.apk=car/HKMC_DiPO.tbt.lpd|2_tbt/HKMC_GPM.apk=universal/HKMC_GPM.tbt.code.lpd|2_tbt/libautoreceiver_infobank.so=common/lib.tbt.lpd|" "$(left)"
 rm -f "$T/drive/EVERGREEN-NO-EV"
+
+# a file whose only line is a code line (as Iap2ServerApp, or every app on the 260903 Ioniq 5
+# and the Sportage): if it doesn't fit, the build fails (basic mode), never goes on without it
+cat > "$T/pkg/patches/car/manifest" <<'M'
+2_tbt code HKMC_GPM universal/HKMC_GPM.tbt.nofit.lpd aaa
+2_tbt app HKMC_DiPO car/HKMC_DiPO.tbt.lpd bbb
+2_tbt file libautoreceiver_infobank.so common/lib.tbt.lpd ddd
+M
+if run; then
+    echo "FAIL  the only line for GPM doesn't fit: the build went on without it"; fail=1
+else
+    check "the only line for GPM doesn't fit: the build fails and says which file" \
+        "1" "$(grep -c 'no line of patches/car/manifest builds 2_tbt/HKMC_GPM' "$T/log")"
+fi
 [ $fail = 0 ]
