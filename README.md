@@ -73,7 +73,7 @@ Being tested:
 |---|---|
 | Hyundai Palisade (US, 2025) | 260903 |
 | Hyundai Ioniq 5 (Canada) | 260903 or 260206 |
-| Kia EV6 (Canada) | 260206 |
+| Kia EV6 (Canada) | 260903 or 260206 |
 | Kia EV6 (Korea) | 260902 |
 
 See the [compatibility page](https://zpoon.github.io/gen5w-Evergreen/) for the full, current list.
