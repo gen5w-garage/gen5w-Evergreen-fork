@@ -44,6 +44,25 @@ if len(kv.get("detailed-desc", "")) > 256:
 for k in ("os", "models"):
     if len(kv.get(k, "").encode("utf-8")) > 255:
         errs.append("%s= is %d characters; NEMESIS takes at most 255" % (k, len(kv[k].encode("utf-8"))))
+# What's new line: NEMESIS 1.17.3 refuses one over 64 characters; older ones ignore it
+if len(kv.get("changelog", "")) > 64:
+    errs.append("changelog is over 64 characters")
+# icon: NEMESIS 1.17 reads it whatever the descriptor version (native/meta.c), 1.16
+# ignores it; a relative path inside the package, a PNG or JPEG of at most 256 KiB
+fav = kv.get("favicon", "")
+if fav:
+    path = os.path.join(os.path.dirname(desc), fav)
+    if fav.startswith("/") or ".." in fav or "\\" in fav:
+        errs.append("favicon must be a path inside the package: %s" % fav)
+    elif not os.path.isfile(path):
+        errs.append("favicon file is missing: %s" % fav)
+    elif os.path.getsize(path) > 256 * 1024:
+        errs.append("favicon is %d bytes; NEMESIS takes at most 262144" % os.path.getsize(path))
+    else:
+        with open(path, "rb") as f:
+            head = f.read(8)
+        if head != b"\x89PNG\r\n\x1a\n" and head[:3] != b"\xff\xd8\xff":
+            errs.append("favicon is not a PNG or JPEG: %s" % fav)
 pid = kv.get("id", "")
 if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", pid) or ".." in pid:
     errs.append("bad id %r" % pid)

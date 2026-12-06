@@ -23,8 +23,12 @@ PARTS_REV="5_menu 4_audio 3_bridge 2_tbt 1_projection"
 # separate packages that change the same files (the ones this replaces, and
 # NEMESIS's own carplay.session) - they must be uninstalled first. aa.ev.model
 # (egmp-aa-ev-feat) patches the same GPM and Android Auto library; its EV
-# features are built into this package now.
-LEGACY="wireless.projection projection.tbt wireless.carplay.bt carplay.wifi.audio carplay.debuglog carplay.session aa.ev.model"
+# features are built into this package now. NEMESIS 1.17's LivePatch projection
+# packages (enhanced.projection, projection.carplay-aa, projection.turn-by-turn,
+# projection.wifi-recovery) patch the same apps and libraries; they refuse this
+# package themselves (!wireless.carplay.aa), this catches any version that doesn't.
+# Not a `depends="!..."` line: NEMESIS before 1.16.4 would read it as a dependency.
+LEGACY="wireless.projection projection.tbt wireless.carplay.bt carplay.wifi.audio carplay.debuglog carplay.session aa.ev.model enhanced.projection projection.carplay-aa projection.turn-by-turn projection.wifi-recovery"
 # optional add-ons that sit on top of this package - uninstall them before this one
 ADDONS="projection.cardata"
 
@@ -132,28 +136,46 @@ log_wifi_client() {
     return 0
 }
 
-# Trace build (opt-in, for diagnosing turn-by-turn): EVERGREEN-TRACE on the install
-# drive sets TRACE_FLAG; then DiPO logs the raw CarPlay route guidance messages
-# (numbers only, e/LeafiaTrace) and svc/tbt-trace.sh writes the Leafia log lines to
-# TRACE_DIR, which the kit copies to its private logs. Installing without the marker
-# turns it off again; so does uninstalling.
+# Opt-in markers on the install drive, next to our NEMESIS.data, each turning a
+# flag file on for as long as this install lasts (installing without the marker, or
+# uninstalling, removes it):
+#  EVERGREEN-TRACE: DiPO logs the raw CarPlay route guidance messages (numbers only,
+#    e/LeafiaTrace) and svc/tbt-trace.sh writes the Leafia log lines to TRACE_DIR,
+#    which the kit copies to its private logs.
+#  EVERGREEN-SCREEN-RECOVER: a frozen CarPlay picture that a key frame didn't bring
+#    back in 4 s gets the screen borrowed and given back (telechips/LeafiaScreen).
+#  EVERGREEN-LANES-ID: the iAP2 identification tells the iPhone the head unit takes
+#    lane guidance (Iap2ServerApp's LeafiaLaneId), so it sends the lanes themselves.
 TRACE_FLAG=/data/nemesis/wireless.carplay.aa.trace
 TRACE_DIR=/data/nemesis/logs/evergreen-trace
+SCREEN_FLAG=/data/nemesis/wireless.carplay.aa.screenrecover
+LANEID_FLAG=/data/nemesis/wireless.carplay.aa.laneid
 
-trace_setup() {
+# drive_has <marker>: the marker is on our install drive
+drive_has() {
     local _d
     for _d in /storage/usb0 /storage/usb1 /storage/usb2 /mnt/media_rw/usb0 /mnt/media_rw/usb1 /mnt/media_rw/usb2; do
-        [ -f "$_d/EVERGREEN-TRACE" ] || continue
-        grep -q 'wireless\.carplay\.aa\.zip' "$_d/NEMESIS.data" 2>/dev/null || continue
-        if : > "$TRACE_FLAG"; then
-            log "EVERGREEN-TRACE on the install drive: turn-by-turn trace on (logs in $TRACE_DIR)"
-        else
-            log "WARN: could not turn the turn-by-turn trace on"
-        fi
-        return 0
+        [ -f "$_d/$1" ] || continue
+        grep -q 'wireless\.carplay\.aa\.zip' "$_d/NEMESIS.data" 2>/dev/null && return 0
     done
-    [ -f "$TRACE_FLAG" ] && log "turn-by-turn trace off (no EVERGREEN-TRACE on the install drive)"
-    rm -f "$TRACE_FLAG"
+    return 1
+}
+
+# opt_flag <marker> <flag file> <what>
+opt_flag() {
+    if drive_has "$1"; then
+        if : > "$2"; then log "$1 on the install drive: $3 on"; else log "WARN: could not turn $3 on"; fi
+        return 0
+    fi
+    [ -f "$2" ] && log "$3 off (no $1 on the install drive)"
+    rm -f "$2"
+    return 0
+}
+
+trace_setup() {
+    opt_flag EVERGREEN-TRACE "$TRACE_FLAG" "turn-by-turn trace (logs in $TRACE_DIR)"
+    opt_flag EVERGREEN-SCREEN-RECOVER "$SCREEN_FLAG" "CarPlay frozen-picture screen recovery"
+    opt_flag EVERGREEN-LANES-ID "$LANEID_FLAG" "CarPlay lane guidance in the iAP2 identification"
     return 0
 }
 
@@ -162,6 +184,49 @@ toast() {
         -e com.hkmc.intent.extra.TOAST_MESSAGE "$1" \
         --ez com.hkmc.intent.extra.TOAST_POPUPSHOWING true >/dev/null 2>&1 || true
 }
+
+# ---- live progress in NEMESIS Manager's Package Manager (`nemesis ui`): a status
+# line under "Installing..." (cut at 40 characters there), a progress bar, and an
+# error shown when the install fails. A NEMESIS without `nemesis ui` answers the
+# first call with an error, and the rest are then skipped. Never fails the install.
+UI_OK=""
+ui() {
+    [ "$UI_OK" = no ] && return 0
+    if /system/xbin/nemesis ui "$@" >/dev/null 2>&1; then UI_OK=yes; else [ -n "$UI_OK" ] || UI_OK=no; fi
+    return 0
+}
+UI_LAST=""
+ui_status() { [ "$1" = "$UI_LAST" ] && return 0; UI_LAST=$1; ui status "$1"; }
+# ui_step <current> <of>: "2/5" and the bar
+ui_step() { ui progress 1 "$2" "$1"; }
+# fail_toast <text>: a failure the driver sees on the screen and in Package Manager
+fail_toast() { toast "$1"; ui error "$1"; }
+# part_title <part>: the part in plain words, for the status line
+part_title() {
+    case "$1" in
+        1_projection) echo "wireless projection" ;;
+        2_tbt) echo "turn-by-turn" ;;
+        3_bridge) echo "the CarPlay Bluetooth bridge" ;;
+        4_audio) echo "CarPlay audio" ;;
+        5_menu) echo "the Phone Projection menu" ;;
+        *) echo "$1" ;;
+    esac
+}
+# app_title <file>: a rebuilt app or library in plain words
+app_title() {
+    case "$1" in
+        HKMC_GPM) echo "the Android Auto app" ;;
+        HKMC_DiPO) echo "the CarPlay app" ;;
+        Iap2ServerApp) echo "the iPhone connection app" ;;
+        HKMC_Navi*) echo "the navigation app" ;;
+        HKMC_BtSettings) echo "the Settings app" ;;
+        libautoreceiver_infobank.so) echo "the Android Auto library" ;;
+        libiap2session.so) echo "the iPhone library" ;;
+        *) echo "$1" ;;
+    esac
+}
+# count_words <list>
+count_words() { set -- $1; echo $#; }
 
 # the USB drive the package came from (has NEMESIS.data and is writable)
 find_usb() {
@@ -221,7 +286,7 @@ collect_report() {
 fail_unknown_unit() {
     log "FAIL: $1"
     collect_report "$1"
-    toast "Install failed, likely an undocumented head unit. Check your logs and see if there are files you can provide so this can work on more units. Report saved to $REPORT_WHERE"
+    fail_toast "Install failed, likely an undocumented head unit. Check your logs and see if there are files you can provide so this can work on more units. Report saved to $REPORT_WHERE"
     return 1
 }
 
@@ -304,8 +369,12 @@ installed_parts_rev() {
 
 # uninstall_parts <list>: undo parts in the given order, stop at the first failure
 uninstall_parts() {
-    local _p
+    local _p _i=0 _n
+    _n=$(count_words "$1")
     for _p in $1; do
+        _i=$((_i + 1))
+        ui_status "${UI_UNDO:-Removing} $(part_title $_p)"
+        ui_step $_i $_n
         if ! run_part "$_p" preun; then
             log "FAIL: could not undo $(part_name $_p) - stopping so the rest stays consistent"
             return 1

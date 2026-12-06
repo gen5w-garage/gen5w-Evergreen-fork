@@ -1,7 +1,7 @@
 2_tbt app HKMC_GPM ceev/HKMC_GPM.tbt.lpd 0a82555e51bbe93a006d813e7e03747c
-2_tbt app HKMC_DiPO ceev/HKMC_DiPO.tbt.lpd cde3d22d640133ecbc4f465912ceb894
-2_tbt app Iap2ServerApp ceev/Iap2ServerApp.tbt.lpd 7e90fa7d8a161ade71e11dc15e56c410
+2_tbt app HKMC_DiPO ceev/HKMC_DiPO.tbt.lpd 6da8102f7456c532cfd5b71a69172f8d
+2_tbt code Iap2ServerApp universal/Iap2ServerApp.tbt.30a34f83.lpd 5367782fa13cbf6913ad4e3f9e217134
 2_tbt app HKMC_Navi_ExSL ceev/HKMC_Navi_ExSL.tbt.lpd 502868fcae205762ce295c8bbedb9177
-3_bridge app Iap2ServerApp ceev/Iap2ServerApp.bridge.lpd 75d7fea4d2009be6aa5c840118f58c94
-3_bridge app HKMC_DiPO ceev/HKMC_DiPO.bridge.lpd 772521c4e8a21f0193a90c42bce33222
+3_bridge code Iap2ServerApp universal/Iap2ServerApp.bridge.30a34f83.lpd 9e921518dc387c092c869351303552cb
+3_bridge app HKMC_DiPO ceev/HKMC_DiPO.bridge.lpd c5ed722e2c09cde87897d793d5a21e8e
 2_tbt file libautoreceiver_infobank.so ceev/libautoreceiver_infobank.tbt.lpd 2a7ed397693c411a165a13f5886fffab

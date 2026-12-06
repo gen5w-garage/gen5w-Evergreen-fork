@@ -68,9 +68,9 @@ jobs:
           hit() { [ $all = true ] || grep -q -E "$always|$1" changed.txt; }
           out() { if hit "$2"; then v=true; else v=false; fi; echo "$1=$v" | tee -a "$GITHUB_OUTPUT"; }
           out lpatch  '^(tools/lpatch/|recipes/|tools/mkdelta\.py|tools/mkrecipe\.py)'
-          out ev6aac  '^(src/ev6aac/|packages/wireless-carplay-aa/comp/4_audio/files/libev6aac\.so)'
-          out kits    '^(kits/|docs/downloads/|recipes/|tools/build-kit\.sh|tools/check-downloads\.sh|tools/lpatch/lpatch$)'
-          out package '^(packages/|patches/|recipes/|tools/build-package\.sh|tools/lpatch/lpatch$|tools/lpatch/lpatch\.c|tools/compat-built\.py|docs/data/compat\.json|tools/test-universal\.sh|tools/test-cars\.sh|tools/test-aa-bt-key\.sh|tools/mkuniversal\.py)'
+          out ev6aac  '^(src/ev6aac/|packages/wireless-carplay-aa/comp/4_audio/files/libev6aac\.so|ev/carplay/native/|ev/carplay/build\.sh|packages/wireless-carplay-aa/comp/2_tbt/files/)'
+          out kits    '^(kits/|docs/downloads/|recipes/|tools/build-kit\.sh|tools/check-downloads\.sh|tools/test-recovery-stick\.sh|tools/lpatch/lpatch$)'
+          out package '^(packages/|patches/|recipes/|tools/build-package\.sh|tools/lpatch/lpatch$|tools/lpatch/lpatch\.c|tools/compat-built\.py|docs/data/compat\.json|tools/test-universal\.sh|tools/test-cars\.sh|tools/test-aa-bt-key\.sh|tools/test-install-undo\.sh|tools/mkuniversal\.py)'
           out ev      '^(ev/|packages/wireless-carplay-aa/(scripts/build\.sh|svc/)|tools/test-ev-select\.sh|tools/test-evlog-offload\.sh|tools/test-wifi-client-warn\.sh|tools/test-hotspot-firewall\.sh|tools/ev-check\.py|tools/test-ev-check\.sh|ev/car-reference)'
 
   build-lpatch:
@@ -103,7 +103,7 @@ jobs:
           path: ./tools/lpatch/
 
   verify-ev6aac:
-    name: Verify libev6aac.so
+    name: Verify libev6aac.so and the CarPlay EV libraries
     needs: changes
     if: needs.changes.outputs.ev6aac == 'true'
     runs-on: ubuntu-24.04
@@ -134,6 +134,14 @@ jobs:
             exit 1
           fi
 
+      - name: CarPlay EV libraries rebuild byte for byte from ev/carplay
+        run: |
+          CLANG=clang-18 ./ev/carplay/build.sh "$RUNNER_TEMP/carplay"
+          for f in libcarplayev.so libcarplayidentity.so; do
+            cmp "$RUNNER_TEMP/carplay/$f" "packages/wireless-carplay-aa/comp/2_tbt/files/$f" || { clang-18 --version | head -1; exit 1; }
+          done
+          echo "CarPlay EV libraries match their source"
+
   build-kit:
     name: Build Kit
     needs: changes
@@ -148,9 +156,15 @@ jobs:
         run: |
           ./tools/build-kit.sh
 
-      - name: Website kit downloads match kits/leafia
+      - name: Website kit downloads match kits/leafia and kits/recovery
         run: |
           ./tools/check-downloads.sh
+
+      - name: Recovery stick uninstalls Evergreen (stub head unit)
+        run: |
+          sudo apt-get install -y -qq mksh > /dev/null
+          sh tools/test-recovery-stick.sh
+          MOCK_SH=mksh sh tools/test-recovery-stick.sh
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'push'
@@ -189,6 +203,11 @@ jobs:
         run: |
           sh tools/test-aa-bt-key.sh
           sh tools/test-aa-bt-key.sh mksh
+
+      - name: A failed install is undone, or says it isn't (made-up unit, sh and mksh)
+        run: |
+          sh tools/test-install-undo.sh
+          sh tools/test-install-undo.sh mksh
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'push'
@@ -282,6 +301,8 @@ jobs:
 
       # kits/leafia is published byte for byte as the website's downloads (tools/check-downloads.sh),
       # so its findings are reported here and fixed when the kit next changes.
+      # Findings show as a warning, not an error, so a passing run has no red line.
       - name: ShellCheck (kits/leafia, report only)
-        continue-on-error: true
-        run: git ls-files -z 'kits/leafia/*.sh' | xargs -0 shellcheck -S warning -s ksh
+        run: |
+          git ls-files -z 'kits/leafia/*.sh' | xargs -0 shellcheck -S warning -s ksh \
+            || echo "::warning title=ShellCheck (kits/leafia)::findings in the USB kit, listed above; fix them when the kit next changes"

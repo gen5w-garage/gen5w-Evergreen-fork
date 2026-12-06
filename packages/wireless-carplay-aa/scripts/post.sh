@@ -3,8 +3,8 @@
 # every way out of this run starts again whatever it, or an earlier run, stopped
 trap apps_release EXIT
 log "postinstall wireless.carplay.aa"
-check_legacy || { toast "Install failed: uninstall the separate wireless/projection or AA EV packages first, reboot, then try again."; exit 1; }
-check_remount || { toast "Install failed: could not unlock the system partition. Reboot the head unit and try again."; exit 1; }
+check_legacy || { fail_toast "Install failed: uninstall the separate wireless/projection or AA EV packages first, reboot, then try again."; exit 1; }
+check_remount || { fail_toast "Install failed: could not unlock the system partition. Reboot the head unit and try again."; exit 1; }
 decide_mode
 if [ "$MODE" = basic ]; then
     log "basic mode: $MODE_WHY - installing: $(part_name 1_projection)"
@@ -12,7 +12,12 @@ if [ "$MODE" = basic ]; then
 fi
 apps_hold "$PARTS"
 _done=""
+_i=0
+_n=$(count_words "$PARTS")
 for _p in $PARTS; do
+    _i=$((_i + 1))
+    ui_status "Installing $(part_title $_p)"
+    ui_step $_i $_n
     _step=pre
     if run_part "$_p" pre; then
         _step=post
@@ -21,11 +26,15 @@ for _p in $PARTS; do
             continue
         fi
     fi
+    # a post step can fail with some of its changes already made
+    [ "$_step" = post ] && _done="$_p $_done"
     log "FAIL: $(part_name $_p) did not install ($_step step) - undoing: ${_done:-nothing}"
+    # shellcheck disable=SC2034 # read by uninstall_parts (scripts/common.sh)
+    UI_UNDO=Undoing
     if [ -n "$_done" ] && ! uninstall_parts "$_done"; then
         log "FAIL: undo incomplete - see /data/nemesis/*.log before rebooting"
         apps_release
-        toast "Install failed and could not be fully undone. Do not reboot yet - check the NEMESIS logs."
+        fail_toast "Install failed and could not be fully undone. Do not reboot yet - check the NEMESIS logs."
         exit 1
     fi
     clean_build
@@ -36,7 +45,7 @@ for _p in $PARTS; do
         # the part's checks rejected this unit's files
         fail_unknown_unit "$(part_name $_p) check failed"
     else
-        toast "Install failed and was undone; the unit is back to stock. Check the NEMESIS logs."
+        fail_toast "Install failed and was undone; the unit is back to stock. Check the NEMESIS logs."
     fi
     exit 1
 done
@@ -47,6 +56,8 @@ log_wifi_client
 trace_setup
 apps_release
 sync
+ui_status "Installed, restarting"
+ui_step $_n $_n
 if [ -n "$EV6_TEST_ROOT" ]; then log "test mode - not rebooting"; exit 0; fi
 log "all parts installed ($MODE mode: $PARTS) - rebooting"
 retire_usb_descriptor

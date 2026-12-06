@@ -35,6 +35,27 @@
 #   MOCK_UPDATE=1           the uninstall is the first half of an update (NEMESIS has
 #                           staged the new version, here the same package again): ADB over
 #                           network stays as the install left it, for the new version (#17)
+#   MOCK_FAIL_WRITE=<name>  an install that fails half way: the first copy to the /system
+#                           file of this name fails, as in a folder the remount can't make
+#                           writable or on a full filesystem. Passes when the failed install
+#                           left /system as stock, or said that it could not undo it
+#   MOCK_FAIL_ALWAYS=1      with MOCK_FAIL_WRITE: every copy to it fails while the install
+#                           runs, the undo's too
+#   MOCK_PP_SETTINGS=1      while installed, the head unit's Phone Projection pages rewrite
+#                           its projection settings (wired CarPlay off): the uninstall must put
+#                           the stock values back, or leave them for the new version on an update
+#   MOCK_TOOLBOX=host       the hooks get the host's programs as well, as before the toolbox
+#                           stand-ins below (to compare a run with them and without)
+#
+# The head unit's toolbox: the hooks' PATH holds only the sandbox's folders, none of the host's.
+# mv, rm, cp, ln, chmod, mkdir and rmdir are stand-ins that take exactly the options the unit's
+# toolbox takes and fail as it does otherwise (tools/toolbox-stubs.sh: mv takes no options, so
+# "mv -f" fails); head, tail, wc, printf, sed, awk and the other programs the unit lacks say "not
+# found" (127). The rest of what the hooks call on the unit (cat, cmp, date, dd, grep, ls, sleep,
+# touch, ...) runs the host's program, and md5 takes files only. Every call the unit's toolbox
+# would refuse, and every program it lacks, is written to toolbox-refused.log in the sandbox,
+# even where a hook throws the error away, and fails the run. printf is a program in mksh but a
+# builtin in bash and dash: only MOCK_SH=mksh catches it.
 #
 # Needs: qemu-arm-static (runs the ARM lpatch), unzip, md5sum.
 set -e
@@ -98,10 +119,17 @@ esac
 E
 printf '#!/bin/sh\necho "$2" > %s/prop_$1\n' "$X" > "$X/stub/setprop"
 printf '#!/bin/sh\necho "TOAST: $*" >> %s/toasts\n' "$X" > "$X/stub/am"
-printf '#!/bin/sh\nmd5sum "$@"\n' > "$X/stub/md5"
+# md5: files only, as the unit's toolbox md5
+cat > "$X/stub/md5" <<'EOS'
+#!/bin/sh
+[ $# -gt 0 ] || { [ -z "$TOOLBOX_REFUSED" ] || echo md5 >> "$TOOLBOX_REFUSED"; echo "usage: md5 file ..." >&2; exit 1; }
+md5sum "$@"
+EOS
 printf '#!/bin/sh\nexit 0\n' > "$X/stub/chown"; cp "$X/stub/chown" "$X/stub/restorecon"
 printf '#!/bin/sh\ncase "$1" in get) cat %s/set_$3 2>/dev/null || echo null ;; put) echo "$4" > %s/set_$3 ;; delete) rm -f %s/set_$3 ;; esac\n' "$X" "$X" "$X" > "$X/stub/settings"
 [ "$MOCK_WIFI_ON" = 1 ] && echo 1 > "$X/set_wifi_on"
+# stock: wired CarPlay on (carplay_information=1), the wireless-mode settings never written
+[ "$MOCK_PP_SETTINGS" = 1 ] && echo 1 > "$X/set_carplay_information"
 # pm: every app exists; disable/enable keep a marker per app, so leftovers can be checked
 cat > "$X/stub/pm" <<E
 #!/bin/sh
@@ -119,19 +147,66 @@ if [ "$MOCK_ANDROID_DOWN" = 1 ]; then
     cp "$X/stub/am" "$X/stub/pm"
 fi
 printf '#!/bin/sh\nexec qemu-arm-static %s/pkg/tools/lpatch "$@"\n' "$X" > "$X/stub/lpatch_q"
-chmod 755 "$X"/stub/*
+if [ -n "$MOCK_FAIL_WRITE" ]; then
+    # the parts copy apps and libraries beside the target first (.ev6tmp, .lftmp)
+    cat > "$X/stub/cp" <<E
+#!/bin/sh
+for _dst; do :; done
+case "\$_dst" in
+ $R/system/*/$MOCK_FAIL_WRITE|$R/system/*/$MOCK_FAIL_WRITE.ev6tmp|$R/system/*/$MOCK_FAIL_WRITE.lftmp)
+    if [ "$MOCK_FAIL_ALWAYS" = 1 ] || [ ! -e $X/write.failed ]; then
+        echo "\$_dst" >> $X/write.failed
+        echo "cp: \$_dst: Read-only file system" >&2
+        exit 1
+    fi ;;
+esac
+exec $(command -v cp) "\$@"
+E
+fi
+# the stubs run the host's programs: the hooks' PATH below has none of them
+for _s in "$X"/stub/* "$R/system/bin/dexopt" "$R/system/xbin/nemesis"; do
+    # $X/stub first: with MOCK_FAIL_WRITE the stand-ins (dexopt) copy through the failing cp, as the hooks do
+    { head -n 1 "$_s"; echo "PATH=\"$X/stub:$PATH\"; export PATH"; tail -n +2 "$_s"; } > "$_s.new" && mv "$_s.new" "$_s"
+done
+chmod 755 "$X"/stub/* "$R/system/bin/dexopt" "$R/system/xbin/nemesis"
+
+# the head unit's toolbox (see above): its stand-ins, the programs it lacks, the host's for the rest
+TB=$X/toolbox
+REFUSED=$X/toolbox-refused.log
+if [ "$MOCK_TOOLBOX" = host ]; then
+    TBP="" HOOK_PATH=$PATH
+else
+    . "$(dirname "$0")/../toolbox-stubs.sh"
+    make_toolbox "$TB" mv rm cp ln chmod mkdir rmdir
+    make_tripwires "$TB" awk basename cut dirname expr find head md5sum od printf readlink sed seq \
+        sha1sum sha256sum sort stat tail tee timeout tr uniq wc xargs
+    for _c in cat cmp date dd df du grep id kill ls ps sleep sync touch uptime; do
+        _h=$(_tb_host "$_c") || continue
+        printf '#!/bin/sh\nexec %s "$@"\n' "$_h" > "$TB/$_c"; chmod 755 "$TB/$_c"
+    done
+    # NEMESIS's hook PATH, in the sandbox
+    TBP=$TB: HOOK_PATH=$R/data/nemesis/bin:$X/stub:$TB:$R/sbin:$R/vendor/bin:$R/system/sbin:$R/system/bin:$R/system/xbin
+fi
+# hook <script>: one of the package's hooks, in the current folder
+hook() { env PATH="$HOOK_PATH" TOOLBOX_REFUSED="$REFUSED" "$SH" "$1"; }
 
 # unpack the package and point its scripts at the sandbox instead of the real paths
 (cd "$X" && unzip -q "$ZIP" packages/wireless.carplay.aa.zip && unzip -q packages/wireless.carplay.aa.zip -d pkg)
 find "$X/pkg" -name '*.sh' | while read -r f; do
     sed -i -e "1s|^#!.*|#!/bin/sh|" -e "s|/system/|$R/system/|g" -e "s|/data/|$R/data/|g" \
         -e "s|/storage/|$R/storage/|g" -e "s|/sys/class/|$R/sys/class/|g" -e "s|/mnt/media_rw/|$R/mnt/media_rw/|g" \
-        -e "s|^export PATH=|export PATH=$X/stub:|" \
-        -e "s|^export PATH=$X/stub:$R/data/nemesis/bin:|export PATH=$R/data/nemesis/bin:$X/stub:|" \
-        -e "s|^\(export PATH=.*\)$|\1:/usr/bin:/bin|" "$f"
+        -e "s|^export PATH=|export PATH=$X/stub:$TBP|" \
+        -e "s|^export PATH=$X/stub:$TBP$R/data/nemesis/bin:|export PATH=$R/data/nemesis/bin:$X/stub:$TBP|" "$f"
+    if [ "$MOCK_TOOLBOX" = host ]; then
+        sed -i -e "s|^\(export PATH=.*\)$|\1:/usr/bin:/bin|" "$f"
+    else
+        sed -i -e "/^export PATH=/s|:/sbin:|:$R/sbin:|" -e "/^export PATH=/s|:/vendor/bin:|:$R/vendor/bin:|" "$f"
+    fi
 done
 [ "$MOCK_WIFI_CLIENT" = 1 ] && MOCK_USB_DESCRIPTOR=1 && : > "$R/storage/usb0/LEAFIA-WIFI-CLIENT"
 [ "$MOCK_NO_EV" = 1 ] && MOCK_USB_DESCRIPTOR=1 && : > "$R/storage/usb0/EVERGREEN-NO-EV"
+# MOCK_OPT="EVERGREEN-TRACE EVERGREEN-SCREEN-RECOVER": opt-in markers on the install drive
+for _o in $MOCK_OPT; do MOCK_USB_DESCRIPTOR=1; : > "$R/storage/usb0/$_o"; done
 [ "$MOCK_USB_DESCRIPTOR" = 1 ] && printf '[nemesis]\nversion=1.0\ntype=install\npath=packages/wireless.carplay.aa.zip\n' > "$R/storage/usb0/NEMESIS.data"
 
 (cd "$R" && find system -type f -exec md5sum {} \; | sort -k2) > "$X/before.md5"
@@ -150,14 +225,32 @@ stage() { rm -rf "$STAGE"; mkdir -p "$STAGE"; cp -R "$X/pkg/." "$STAGE/"; }
 stage
 cd "$X/pkg"; export LPATCH="$X/stub/lpatch_q"
 ok=1
-if "$SH" scripts/pre.sh > "$X/pre.log" 2>&1; then
-    "$SH" scripts/post.sh > "$X/post.log" 2>&1 || true
+if hook scripts/pre.sh > "$X/pre.log" 2>&1; then
+    hook scripts/post.sh > "$X/post.log" 2>&1 || true
     if grep -q 'all parts installed' "$X/post.log"; then
         echo "INSTALL OK $(grep -o -E "(full|basic) mode[^)]*" "$X/post.log" | head -1)"
+        # what the install left in /system, to compare two builds' installs (installed.md5)
+        (cd "$R" && find system -type f -exec md5sum {} \; | sort -k2) > "$X/installed.md5"
         if [ -e "$STAGE" ]; then echo "NEMESIS stage left after the reboot: an uninstall would look like an update"; ok=0; fi
     else
         echo "INSTALL FAILED"; grep -i 'fail' "$X/post.log" | head; ok=0
         rm -rf "$STAGE"
+        # what the failed install left behind, before the uninstall below; with
+        # MOCK_FAIL_WRITE the failure is the test, and what the log says of it must be true
+        (cd "$R" && find system -type f -exec md5sum {} \; | sort -k2) > "$X/failed.md5"
+        if grep -q 'unit is back to stock' "$X/post.log"; then
+            if diff "$X/before.md5" "$X/failed.md5" > "$X/failed.diff"; then
+                echo "FAILED INSTALL UNDONE -> identical to stock"
+                [ -s "$X/write.failed" ] && ok=1
+            else
+                echo "FAILED INSTALL: the log says back to stock, but /system differs:"
+                sed -n 's/^> [^ ]*  /    /p' "$X/failed.diff"
+            fi
+        elif grep -q 'undo incomplete' "$X/post.log"; then
+            echo "FAILED INSTALL NOT UNDONE, and the log says so"
+            [ -s "$X/write.failed" ] && ok=1
+        fi
+        rm -f "$X/stub/cp"
     fi
     if [ "$MOCK_ADB_TCP" = 1 ]; then
         _a=$(adb_props); echo "adb after install: $_a"; [ "$_a" = "enable=0 port=5555" ] || ok=0
@@ -173,12 +266,26 @@ if "$SH" scripts/pre.sh > "$X/pre.log" 2>&1; then
         cmp -s "$_c" "$R/system/app/$_n.odex" || { echo "dalvik cache for $_n differs from its odex"; ok=0; }
     done
     echo "dalvik cache after install:${_dc:- none}"
+    # CarPlay EV routing: the EV session library and our two libraries, all or none
+    _cs=$(md5sum "$R/system/lib/libiap2session.so" 2>/dev/null | cut -c1-8)
+    _cl=0; for _c in libcarplayev.so libcarplayidentity.so; do [ -e "$R/system/lib/$_c" ] && _cl=$((_cl + 1)); done
+    echo "carplay ev after install: libiap2session ${_cs:-missing}, our libraries $_cl"
+    case "$_cs:$_cl" in
+        b32703e6:2) [ "$MOCK_NO_EV" = 1 ] && { echo "EVERGREEN-NO-EV but CarPlay EV installed"; ok=0; } ;;
+        *:0) ;;
+        *) echo "CarPlay EV half installed"; ok=0 ;;
+    esac
     if [ "$MOCK_OWNER_WIFI" = 1 ]; then
         # what Tilepad / NEMESIS's WiFi button / stock settings leave after turning the client on
         cp "$X/pkg/comp/1_projection/files/permissions/android.hardware.wifi.xml" "$R/system/etc/permissions/" 2>/dev/null \
             || cp "$(find "$X/pkg" -name android.hardware.wifi.xml | head -1)" "$R/system/etc/permissions/"
         echo 3 > "$X/prop_persist.wifi.state"; echo 1 > "$X/set_wifi_on"
         echo "owner turned the Wi-Fi client on after the install"
+    fi
+    if [ "$MOCK_PP_SETTINGS" = 1 ]; then
+        echo 0 > "$X/set_carplay_information"; echo 0 > "$X/set_phoneprojection_setting_enable_usb_cable"
+        echo 1 > "$X/set_phoneprojection_setting_enable_wireless"
+        echo "head unit rewrote its projection settings after the install (wired CarPlay off)"
     fi
     # the Android Auto app's saved Bluetooth address: the uninstall removes it when it turns the Android Auto
     # wireless feature off again, and keeps it on a unit that had the feature before the install
@@ -187,8 +294,11 @@ if "$SH" scripts/pre.sh > "$X/pre.log" 2>&1; then
     _aa=com.hkmc.software.connectivity.androidauto_wireless.xml
     if [ -f "$SRC/etc/permissions/$_aa" ] && ! grep -q "^-.*$_aa" "$SRC/onebin/$TD/featurexml.cfg" 2>/dev/null; then _keep=1; else _keep=0; fi
     [ "$MOCK_UPDATE" = 1 ] && stage
-    "$SH" scripts/preun.sh > "$X/preun.log" 2>&1 || true
-    if [ $_keep = 1 ]; then
+    hook scripts/preun.sh > "$X/preun.log" 2>&1 || true
+    if [ -s "$X/write.failed" ] && grep -q 'unit is back to stock' "$X/post.log"; then
+        # the failed install was undone already (feature off, no reboot in between): nothing for the uninstall to do
+        echo "Android Auto's saved Bluetooth address after uninstall (failed install, undone before): $([ -f "$_key" ] && echo kept || echo removed)"
+    elif [ $_keep = 1 ]; then
         echo "Android Auto's saved Bluetooth address after uninstall (feature was on before the install): $([ -f "$_key" ] && echo kept || echo removed)"
         [ -f "$_key" ] || ok=0
     else
@@ -204,6 +314,18 @@ if "$SH" scripts/pre.sh > "$X/pre.log" 2>&1; then
         grep -v 'etc/permissions/android.hardware.wifi.xml$' "$X/after.md5" > "$X/after.tmp" && mv "$X/after.tmp" "$X/after.md5"
         grep -v 'etc/permissions/android.hardware.wifi.xml$' "$X/before.md5" > "$X/before.tmp" && mv "$X/before.tmp" "$X/before.md5"
     fi
+    if [ "$MOCK_PP_SETTINGS" = 1 ]; then
+        _p="carplay_information=$(cat "$X/set_carplay_information" 2>/dev/null || echo unset)"
+        _p="$_p usb_cable=$(cat "$X/set_phoneprojection_setting_enable_usb_cable" 2>/dev/null || echo unset)"
+        _p="$_p wireless=$(cat "$X/set_phoneprojection_setting_enable_wireless" 2>/dev/null || echo unset)"
+        if [ "$MOCK_UPDATE" = 1 ]; then
+            echo "projection settings after the update's uninstall half: $_p"; [ "$_p" = "carplay_information=0 usb_cable=0 wireless=1" ] || ok=0
+        elif [ "$MOCK_ANDROID_DOWN" = 1 ]; then
+            echo "projection settings after uninstall (Android down: not readable at install, left as they are): $_p"
+        else
+            echo "projection settings after uninstall: $_p"; [ "$_p" = "carplay_information=1 usb_cable=unset wireless=unset" ] || ok=0
+        fi
+    fi
     if [ "$MOCK_ADB_TCP" = 1 ]; then
         _a=$(adb_props)
         if [ "$MOCK_UPDATE" = 1 ]; then
@@ -217,6 +339,12 @@ if "$SH" scripts/pre.sh > "$X/pre.log" 2>&1; then
     # shellcheck disable=SC2010 # file names the mock made
     _left=$(ls "$R/data/dalvik-cache" | grep '^system@app@' | tr '\n' ' ')
     [ -z "$_left" ] || { echo "dalvik cache left after uninstall: $_left"; ok=0; }
+    # NEMESIS Manager's status line under "Installing..." (`nemesis ui status`), cut at 40 characters there
+    _ui=$(grep -c '^ui status ' "$X/nemesis.calls" 2>/dev/null)
+    _long=$(grep '^ui status ' "$X/nemesis.calls" 2>/dev/null | cut -c11- | awk 'length > 40' | head -3)
+    echo "status lines for NEMESIS Manager: ${_ui:-0}"
+    [ "${_ui:-0}" -gt 0 ] || { echo "no status line was shown during the install"; ok=0; }
+    [ -z "$_long" ] || { echo "status lines over 40 characters: $_long"; ok=0; }
     if diff -q "$X/before.md5" "$X/after.md5" > /dev/null; then
         echo "UNINSTALL -> identical to stock"
     else
@@ -225,6 +353,11 @@ if "$SH" scripts/pre.sh > "$X/pre.log" 2>&1; then
 else
     echo "PREINSTALL REFUSED"; grep -h -E 'FAIL|basic mode' "$X/pre.log" | head -5; ok=0
 fi
+if [ -s "$REFUSED" ]; then
+    echo "toolbox: $(wc -l < "$REFUSED" | tr -d ' ') call(s) the head unit's toolbox refuses or lacks (toolbox-refused.log):"
+    sed 's/^/    /' "$REFUSED"; ok=0
+fi
+echo "toolbox: $([ "$MOCK_TOOLBOX" = host ] && echo "the host's programs (MOCK_TOOLBOX=host)" || echo "the head unit's (stand-ins)")"
 echo "shell $SH, nemesis ${MOCK_NEMESIS:-before 1.15}, android $([ "$MOCK_ANDROID_DOWN" = 1 ] && echo down || echo up)"
 echo "sandbox (logs: pre.log post.log preun.log): $X"
 [ $ok = 1 ]

@@ -9,7 +9,12 @@ if cmp "$NEW_APK" "$LIVE_APK" >/dev/null 2>&1; then
     log "already live - nothing to do"
     exit 0
 fi
-snapshot || { log "FAIL: snapshot"; exit 1; }
+# nothing is changed yet, and a snapshot that stopped half way is not one to restore from
+if ! snapshot; then
+    log "FAIL: snapshot"
+    case "$BACKUP_DIR" in /data/nemesis/backup/projection.menu) rm -rf "$BACKUP_DIR" ;; esac
+    exit 1
+fi
 sys_rw || { log "FAIL: remount /system rw"; exit 1; }
 if ! apply; then
     restore

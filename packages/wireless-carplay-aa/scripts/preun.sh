@@ -13,8 +13,8 @@ uninstall_parts "$_rev" || exit 1
 [ -n "$_aa_off" ] && aa_bt_key_reset
 apps_release
 rm -f "$PARTS_FILE"
-# the turn-by-turn trace (EVERGREEN-TRACE): the new version decides again on an update
-rm -f "$TRACE_FLAG"
+# the opt-in flags (EVERGREEN-TRACE, EVERGREEN-SCREEN-RECOVER, EVERGREEN-LANES-ID): the new version decides again on an update
+rm -f "$TRACE_FLAG" "$SCREEN_FLAG" "$LANEID_FLAG"
 # the hotspot firewall rules (memory only; on an update the new version's service
 # puts them back within seconds)
 sh ./svc/hotspot-firewall.sh remove && log "hotspot firewall rules taken out (if there were any)"
@@ -26,5 +26,6 @@ else
     adb_net_restore
 fi
 sync
+ui_status "Removed, restart to finish"
 log "all parts back to stock - reboot the head unit to finish"
 exit 0

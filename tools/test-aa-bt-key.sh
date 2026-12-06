@@ -62,7 +62,7 @@ REMOVED="^removed the Android Auto app's saved Bluetooth address"
 unit "$FULL" absent; uninstall
 ok "feature file added by the install: the saved address is removed" '[ ! -e "$KEY" ] && said "$REMOVED"'
 ok "  removed while the app is stopped" '[ "$(grep -n -E "^stopped com.google.android.projection.sink|$REMOVED|^started com.google.android.projection.sink" "$LOG" | cut -d: -f2 | cut -c1-7 | tr "\n" " ")" = "stopped removed started " ]'
-ok "  as root itself" '[ ! -e "$T/nemesis.calls" ]'
+ok "  as root itself" '! grep -q "^root" "$T/nemesis.calls" 2>/dev/null'
 ok "  the uninstall completes" '[ $rc = 0 ] && said "all parts back to stock"'
 
 unit "$FULL" shipped "-/system/etc/permissions/$AA"; uninstall

@@ -17,32 +17,43 @@ Evergreen installs from a USB drive through [NEMESIS](https://github.com/xwtk/hm
 
 ### Directions on the cluster and HUD
 - **Turn-by-turn arrows and distances** from Apple Maps, Google Maps, Waze and other navigation apps, on the instrument cluster and the head-up display (on cars that have one).
-- **Lane guidance** with CarPlay: the lanes you should be in, shown as you approach the turn. *Not working in 1.3.0; a fix is in testing for 1.3.1.*
+- **Roundabouts, highway exits and the start of a route** show the right arrow with CarPlay, and distances of 1,000 ft and more read correctly.
+- **Lane guidance isn't supported with CarPlay yet.** The head unit's own software drops the lanes the phone sends, and fixing that crashes it, so this needs more work.
 - **Speed limits and camera warnings keep working.** Signs from the car's own map stay on the cluster while your phone is guiding you.
 - **The car's own navigation stays out of the way.** Its lanes and turns don't mix with your phone's while the phone is guiding.
 - **Switching apps is clean.** Going from Apple Maps to Waze (or back) clears the old route from the cluster before the new one appears.
 - **The car's own navigation comes back normally** once you stop using phone directions.
 
 ### For EV drivers (Android Auto with Google Maps)
-On supported EVs (so far the Hyundai Ioniq 5, US and Canada, on 260507 and 260903), Evergreen includes the EV features from [egmp-aa-ev-feat](https://github.com/willemcvu/egmp-aa-ev-feat):
+On supported EVs (so far the Hyundai Ioniq 5, US and Canada, on 260507 and 260903, and the Kia EV6, US on 260507 and Canada on 260206, *in testing*), Evergreen includes the EV features from [egmp-aa-ev-feat](https://github.com/willemcvu/egmp-aa-ev-feat):
 - **Charging stops planned from your real battery level.** Google Maps uses the car's live battery data to plan charging stops and show your arrival percentage.
 - **Battery preconditioning on the way to a fast charger**, when the car's own *battery conditioning* setting is on.
 - **EV drive logs** that you can copy to a USB drive (create a folder named `egmp-aa-ev-logs` on the drive).
 
-Don't want the EV features? Put an empty file named `EVERGREEN-NO-EV` next to `NEMESIS.data` on the install drive.
+### For EV drivers (CarPlay with Apple Maps) *(in testing)*
+On the same cars, Evergreen includes [egmp-carplay-ev-routing](https://github.com/isaacwisdom/egmp-carplay-ev-routing): the head unit tells the iPhone the car is electric, with its charging connectors, and keeps sending the live battery level and range, so **Apple Maps can plan charging stops and show your battery level on arrival**. To turn it on after installing:
+
+1. Connect CarPlay.
+2. On the iPhone, open Apple Maps, tap your picture or initials next to the search field, then **Vehicles**, and add the car it found (or select it if it's already listed).
+3. Pick the car when you plan driving directions. Maps then shows your battery level now and on arrival, and plans charging stops when the trip needs them.
+
+If the car isn't listed under Vehicles, remove it on both sides (the iPhone from the head unit's Bluetooth devices; the car from the iPhone's Bluetooth and CarPlay settings), pair again and repeat the steps.
+
+Don't want the EV features (Android Auto and CarPlay)? Put an empty file named `EVERGREEN-NO-EV` next to `NEMESIS.data` on the install drive.
 
 ### Fixes for problems in the stock software
 - **USB drives no longer block wireless Android Auto.** On stock software, plugging in a USB drive can lock out wireless Android Auto until the head unit restarts.
 - **No more CarPlay crash when the phone reconnects** after a dropped connection.
 - **Opens the ports wireless projection needs** on cars whose firmware blocks them on the hotspot (Ioniq 6).
-- **The CarPlay picture recovers on its own** if it freezes.
+- **The CarPlay picture recovers on its own** if it freezes, and a short Wi-Fi hiccup no longer ends it.
+- **Directions don't get stuck** when a navigation app goes quiet: the last arrow is cleared and the phone is asked for the route again.
 - **The "first connection" CarPlay notice** only shows the first time, not on every drive.
 - **Faster first start** after installing.
 - **A warning when the head unit's Wi-Fi is on,** since that can make CarPlay and Android Auto drop (see below).
 
 ### Safe to try
 - **Checks before it changes anything.** If your car's software isn't one Evergreen knows, it doesn't patch it.
-- **Full uninstall.** Removing Evergreen restores every file to the factory version.
+- **Full uninstall.** Removing Evergreen restores every file to the factory version, and puts your Phone Projection settings back as they were.
 - **Works on more cars than it was built for.** If your car runs the same software as a supported car, Evergreen recognises it and installs the full version. Otherwise it installs **basic mode** (wireless Android Auto only) and saves a report so support for your car can be added.
 
 ## Supported cars
@@ -84,16 +95,20 @@ See the [compatibility page](https://zpoon.github.io/gen5w-Evergreen/) for the f
 
 **Updating:** with NEMESIS 1.16 or newer, install the new version over the old one.
 **Uninstalling:** in NEMESIS Manager go to My Packages → Uninstall, then restart.
+**Following the install:** with NEMESIS 1.17 or newer, Package Manager shows which part is being built or installed while it runs.
+**Using NEMESIS's own projection packages?** NEMESIS 1.17's Enhanced Projection, CarPlay & Android Auto and turn-by-turn packages change the same files as Evergreen. Uninstall them first; the two can't be installed together.
 
 **Coming from HMG Leafia Plus?** Evergreen replaces it. Uninstall Leafia in NEMESIS Manager and restart first.
 **Using HMG-API's wireless CarPlay/AA mod?** Turn that mod off first, since both change the same files.
 
 ## Tips and known issues
 
+- **Wired CarPlay only charges the phone after uninstalling?** The head unit's own Phone Projection settings can switch it off while Evergreen is installed. From 1.3.1, uninstalling puts those settings back. After uninstalling an earlier version, put it back by hand from a NEMESIS root script or adb: `settings put system carplay_information 1` on US and Canadian cars, `settings put system phoneprojection_setting_enable_usb_cable 1` elsewhere (and the same names with `_dr1` and `_dr2`), then restart.
 - **CarPlay or Android Auto drops every minute or two? Turn the head unit's Wi-Fi off.** The car's Wi-Fi can run either the hotspot your phone uses or a connection to another network, but doing both at once disrupts the hotspot. Turn Wi-Fi off in the head unit's Wi-Fi settings (or NEMESIS Manager's WiFi button), forget any saved networks, and restart. If you use NEMESIS Manager's Store, turn Wi-Fi on only while parked.
 - **Won't connect after installing?** Restart the head unit. If that doesn't help, pair again from scratch: on the phone, forget the car in CarPlay/Android Auto, Bluetooth and Wi-Fi; on the car, delete the phone.
 - **Turning the car off and on doesn't restart the head unit.** For a real restart, switch off, open the driver's door and wait for the screen to go dark, or hold the power button for about 10 seconds.
 - **Install interrupted?** Just run it again.
+- **Head unit won't start after an install or update?** Use the [recovery stick](docs/downloads/evergreen-recovery-stick.zip) (needs NEMESIS 1.17.2 or newer): unzip it onto an empty USB drive, plug it in and start the car. It uninstalls Evergreen, which puts every file back to stock, and restarts the head unit. Take the drive out after the restart.
 - **Watch the 12 V battery on an EV.** It only charges while the car is in Ready, so keep the car in Ready for long installs or tests.
 - **"Activate" or Kia Connect prompts** come from the car's connected services, not from Evergreen.
 
@@ -134,6 +149,7 @@ The most useful help is **reports from new cars**, **test results from real cars
 - Evergreen is maintained by [zpoon](https://github.com/zpoon). It started as a fork of [HMG Leafia Plus](https://github.com/VysseCodes/HMG-Leafia-Plus) by [VysseCodes](https://github.com/VysseCodes) (now archived). If that work helped you, you can support its author through [GitHub Sponsors](https://github.com/sponsors/VysseCodes) or [Ko-fi](https://ko-fi.com/vyssecodes).
 - Hyundai Ioniq 5 US 260903 support by [gdonaldson1676](https://github.com/gdonaldson1676).
 - EV features: [egmp-aa-ev-feat](https://github.com/willemcvu/egmp-aa-ev-feat) by [willemcvu](https://github.com/willemcvu), included with their permission (see `NOTICE.md`).
+- CarPlay EV routing: [egmp-carplay-ev-routing](https://github.com/isaacwisdom/egmp-carplay-ev-routing) by [Isaac Wisdom](https://github.com/isaacwisdom) (GPL-3.0-or-later), with the identification code from HMG-API's wireless mod (see `NOTICE.md`).
 - Runs through [NEMESIS](https://github.com/xwtk/hmg_nemesis) by xwtk (AGPL-3.0). Parts derived from NEMESIS packages are listed in `NOTICE.md` and keep their original licence.
 - Thanks to [W-Floyd](https://github.com/W-Floyd) for their help with this project.
 - Evergreen is GPL-3.0 (see `LICENSE`).
