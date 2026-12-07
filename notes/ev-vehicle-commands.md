@@ -204,3 +204,33 @@ files, and nothing else.
   "keep warm", which send the same commands; Evergreen leaves preconditioning alone
   when it's already on and Evergreen didn't start it.
 - The car's own *battery conditioning* setting stays the off switch.
+
+## The Kia EV6 US and Canada 260903 framework (deodexed from the firmware package)
+
+The US and Canadian EV6 on 260903 run one system image (`ECOKMC.USA`), so both have
+the same three framework files. Taken from the firmware package (its files match an
+owner's kit report byte for byte, #76) and compared with the Ioniq 5 US 260903
+framework above (`lpatch odexdex`, then `baksmali d --api 18` on each dex):
+
+- `com.hkmc.ext.hcan`: the dex inside is identical to the Ioniq 5 US 260903's (only
+  the odex header, the framework checksums, differs).
+- `automotive` and `automotive-service`: the same 2359 and 1069 classes; 2 and 5
+  classes differ (`com/hkmc/app/ProgressDialog`, `com/hkmc/internal/app/NormalPopupController`;
+  `com/hkmc/micom/BlackScreenService`, `MicomVolumePanel`, `OsdManager`,
+  `ScreenSaverClockController`, `SystemService`), and every differing line is a
+  framework resource id constant (`const vN, 0x0102xxxx`). None of these classes is
+  one the EV code calls or reads, so every transaction number, descriptor, flag and
+  packet index above is the same.
+
+The maintainer asked for these files to be added after this check (2026-12-07): the
+gates also accept them, and nothing else.
+
+- **Hashes** (`Precond`'s `*_EV6_260903_SHA256` pair, `EvCar.HCAN_EV6_260903_MD5`,
+  `LeafiaCarPlayEv.FRAMEWORKS`): `automotive.odex` SHA-256
+  `bb996960b89e37ebe8cc206841c70e5f53aa8121e9ccb46c8c433c01fe727bbb` (md5 `fd4b7206…`),
+  `automotive-service.odex` SHA-256
+  `9b8bee4f7a8111c78d89c93186f2bcdf4e7175115a8895ce62251319b0cc6190` (md5 `cce9606d…`),
+  `com.hkmc.ext.hcan.odex` md5 `ea1d94427d0f9f5dc48ec5c26b1161d1`.
+- Its GPM code is the Ioniq 5 US 260903's (`b0a8811e`), so it takes the same EV GPM
+  build (`universal/HKMC_GPM.ev.b0a8811e.lpd`), with the EV6's road load (product
+  prefix `CVEV.`). Not yet tested on a car.

@@ -39,6 +39,7 @@ public final class LeafiaCarPlayEv {
         {"c52e0825956880d627b32979022705a618200f059476c094d729133d1ff6a3be","bf17e682d1beb349ae8ef2acaae6d6e908fe42e88853d7145ee16b29bb4d9ec1"}, // Hyundai Ioniq 5 US 260903
         {"b9e7e02b81e1a8cfcf767c6b8bbb28bcf1d2c411a208fbf6a465e7f0c662774a","8af745b41aa28f490953d61531215cd94e059f104b31f6236a8f6c7af23b8062"}, // Kia EV6 US 260507
         {"347d05034e6b25e38f8d0446a6e9f02f4c8f5b786c09e583a500235613514c18","80bc04d04822464cfedb8878592f04eab8b16351be7aef6c70ff1ec9aa14d021"}, // Kia EV6 Canada 260206
+        {"bb996960b89e37ebe8cc206841c70e5f53aa8121e9ccb46c8c433c01fe727bbb","9b8bee4f7a8111c78d89c93186f2bcdf4e7175115a8895ce62251319b0cc6190"}, // Kia EV6 US and Canada 260903
     };
 
     private static boolean checked, ok, identityArmed;

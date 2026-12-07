@@ -41,7 +41,7 @@
 .method static constructor <clinit>()V
     .registers 6
 
-    const/4 v0, 0x4
+    const/4 v0, 0x5
 
     new-array v0, v0, [[Ljava/lang/String;
 
@@ -87,17 +87,31 @@
 
     aput-object v2, v0, v1
 
+    new-array v2, v1, [Ljava/lang/String;
+
+    const-string v3, "347d05034e6b25e38f8d0446a6e9f02f4c8f5b786c09e583a500235613514c18"
+
+    aput-object v3, v2, v4
+
+    const-string v3, "80bc04d04822464cfedb8878592f04eab8b16351be7aef6c70ff1ec9aa14d021"
+
+    aput-object v3, v2, v5
+
+    const/4 v3, 0x3
+
+    aput-object v2, v0, v3
+
     new-array v1, v1, [Ljava/lang/String;
 
-    const-string v2, "347d05034e6b25e38f8d0446a6e9f02f4c8f5b786c09e583a500235613514c18"
+    const-string v2, "bb996960b89e37ebe8cc206841c70e5f53aa8121e9ccb46c8c433c01fe727bbb"
 
     aput-object v2, v1, v4
 
-    const-string v2, "80bc04d04822464cfedb8878592f04eab8b16351be7aef6c70ff1ec9aa14d021"
+    const-string v2, "9b8bee4f7a8111c78d89c93186f2bcdf4e7175115a8895ce62251319b0cc6190"
 
     aput-object v2, v1, v5
 
-    const/4 v2, 0x3
+    const/4 v2, 0x4
 
     aput-object v1, v0, v2
 
@@ -110,7 +124,7 @@
 .method private constructor <init>()V
     .registers 1
 
-    .line 48
+    .line 49
     invoke-direct {p0}, Ljava/lang/Object;-><init>()V
 
     return-void
@@ -124,7 +138,7 @@
         }
     .end annotation
 
-    .line 66
+    .line 67
     new-instance v0, Ljava/io/File;
 
     const-string v1, "/system/lib/libcarplayev.so"
@@ -156,7 +170,7 @@
 
     const-string v1, "/system/lib/libiap2session.so"
 
-    .line 67
+    .line 68
     invoke-static {v0, v1}, Lcom/tcc/iap2server/LeafiaCarPlayEv;->digest(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
 
     move-result-object v0
@@ -178,19 +192,19 @@
 
     const-string v1, "SHA-256"
 
-    .line 68
+    .line 69
     invoke-static {v1, v0}, Lcom/tcc/iap2server/LeafiaCarPlayEv;->digest(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
 
     move-result-object v0
 
     const-string v2, "/system/framework/automotive-service.odex"
 
-    .line 69
+    .line 70
     invoke-static {v1, v2}, Lcom/tcc/iap2server/LeafiaCarPlayEv;->digest(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
 
     move-result-object v1
 
-    .line 71
+    .line 72
     sget-object v2, Lcom/tcc/iap2server/LeafiaCarPlayEv;->FRAMEWORKS:[[Ljava/lang/String;
 
     array-length v3, v2
@@ -241,7 +255,7 @@
     :cond_61
     const-string v0, "android.os.SystemProperties"
 
-    .line 73
+    .line 74
     invoke-static {v0}, Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;
 
     move-result-object v0
@@ -254,7 +268,7 @@
 
     const-string v2, "get"
 
-    .line 74
+    .line 75
     invoke-virtual {v0, v2, v1}, Ljava/lang/Class;->getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
 
     move-result-object v0
@@ -273,14 +287,14 @@
 
     check-cast v0, Ljava/lang/String;
 
-    .line 75
+    .line 76
     invoke-static {v0}, Lcom/tcc/iap2server/LeafiaCarPlayEvProfiles;->forProduct(Ljava/lang/String;)[Ljava/lang/String;
 
     move-result-object v1
 
     if-nez v1, :cond_95
 
-    .line 76
+    .line 77
     new-instance v1, Ljava/lang/StringBuilder;
 
     const-string v2, "no profile for "
@@ -295,13 +309,13 @@
 
     return-object v0
 
-    .line 77
+    .line 78
     :cond_95
     aget-object v0, v1, v4
 
     sput-object v0, Lcom/tcc/iap2server/LeafiaCarPlayEv;->profileName:Ljava/lang/String;
 
-    .line 78
+    .line 79
     aget-object v0, v1, v7
 
     sput-object v0, Lcom/tcc/iap2server/LeafiaCarPlayEv;->profile:Ljava/lang/String;
@@ -323,12 +337,12 @@
         }
     .end annotation
 
-    .line 153
+    .line 154
     invoke-static {p0}, Ljava/security/MessageDigest;->getInstance(Ljava/lang/String;)Ljava/security/MessageDigest;
 
     move-result-object p0
 
-    .line 154
+    .line 155
     new-instance v0, Ljava/io/FileInputStream;
 
     invoke-direct {v0, p1}, Ljava/io/FileInputStream;-><init>(Ljava/lang/String;)V
@@ -338,7 +352,7 @@
     :try_start_b
     new-array p1, p1, [B
 
-    .line 158
+    .line 159
     :goto_d
     invoke-virtual {v0, p1}, Ljava/io/InputStream;->read([B)I
 
@@ -354,16 +368,16 @@
 
     goto :goto_d
 
-    .line 159
+    .line 160
     :cond_18
     invoke-virtual {v0}, Ljava/io/InputStream;->close()V
 
-    .line 160
+    .line 161
     new-instance p1, Ljava/lang/StringBuilder;
 
     invoke-direct {p1}, Ljava/lang/StringBuilder;-><init>()V
 
-    .line 161
+    .line 162
     invoke-virtual {p0}, Ljava/security/MessageDigest;->digest()[B
 
     move-result-object p0
@@ -401,7 +415,7 @@
 
     goto :goto_26
 
-    .line 162
+    .line 163
     :cond_41
     invoke-virtual {p1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
 
@@ -412,7 +426,7 @@
     :catchall_46
     move-exception p0
 
-    .line 159
+    .line 160
     invoke-virtual {v0}, Ljava/io/InputStream;->close()V
 
     goto :goto_4c
@@ -434,7 +448,7 @@
 
     const-string v0, "com.tcc.iap2server.Iap2Service"
 
-    .line 143
+    .line 144
     invoke-static {v0}, Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;
 
     move-result-object v0
@@ -445,7 +459,7 @@
 
     const/4 v0, 0x1
 
-    .line 144
+    .line 145
     invoke-virtual {p0, v0}, Ljava/lang/reflect/Field;->setAccessible(Z)V
 
     return-object p0
@@ -461,7 +475,7 @@
 
     const-string v0, "mHandleIap2"
 
-    .line 141
+    .line 142
     invoke-static {v0}, Lcom/tcc/iap2server/LeafiaCarPlayEv;->field(Ljava/lang/String;)Ljava/lang/reflect/Field;
 
     move-result-object v0
@@ -478,7 +492,7 @@
 .method public static identity()V
     .registers 15
 
-    .line 85
+    .line 86
     :try_start_0
     invoke-static {}, Lcom/tcc/iap2server/LeafiaCarPlayEv;->ready()Z
 
@@ -488,7 +502,7 @@
 
     return-void
 
-    .line 86
+    .line 87
     :cond_7
     const-class v0, Lcom/tcc/iap2server/LeafiaCarPlayEv;
 
@@ -496,7 +510,7 @@
     :try_end_a
     .catchall {:try_start_0 .. :try_end_a} :catchall_d7
 
-    .line 87
+    .line 88
     :try_start_a
     sget-boolean v1, Lcom/tcc/iap2server/LeafiaCarPlayEv;->identityArmed:Z
 
@@ -504,7 +518,7 @@
 
     if-nez v1, :cond_c2
 
-    .line 88
+    .line 89
     new-instance v1, Lorg/json/JSONObject;
 
     sget-object v3, Lcom/tcc/iap2server/LeafiaCarPlayEv;->profile:Ljava/lang/String;
@@ -513,7 +527,7 @@
 
     const-string v3, "vehicle"
 
-    .line 89
+    .line 90
     invoke-virtual {v1, v3}, Lorg/json/JSONObject;->getJSONObject(Ljava/lang/String;)Lorg/json/JSONObject;
 
     move-result-object v3
@@ -526,7 +540,7 @@
 
     const-string v4, "connectors"
 
-    .line 91
+    .line 92
     invoke-virtual {v1, v4}, Lorg/json/JSONObject;->getJSONArray(Ljava/lang/String;)Lorg/json/JSONArray;
 
     move-result-object v1
@@ -539,7 +553,7 @@
 
     const/4 v14, 0x0
 
-    .line 92
+    .line 93
     :goto_2c
     invoke-virtual {v1}, Lorg/json/JSONArray;->length()I
 
@@ -547,7 +561,7 @@
 
     if-ge v5, v6, :cond_62
 
-    .line 93
+    .line 94
     invoke-virtual {v1, v5}, Lorg/json/JSONArray;->getJSONObject(I)Lorg/json/JSONObject;
 
     move-result-object v6
@@ -556,7 +570,7 @@
 
     const-string v8, "type"
 
-    .line 94
+    .line 95
     invoke-virtual {v6, v8}, Lorg/json/JSONObject;->getString(Ljava/lang/String;)Ljava/lang/String;
 
     move-result-object v8
@@ -580,7 +594,7 @@
 
     const-string v8, "type"
 
-    .line 95
+    .line 96
     invoke-virtual {v6, v8}, Lorg/json/JSONObject;->getString(Ljava/lang/String;)Ljava/lang/String;
 
     move-result-object v8
@@ -603,13 +617,13 @@
 
     goto :goto_2c
 
-    .line 97
+    .line 98
     :cond_62
     invoke-static {}, Lhmgapi/mods/wireless/NativeIdentity;->load()V
 
     const-string v1, "UTF-8"
 
-    .line 99
+    .line 100
     invoke-virtual {v3, v1}, Ljava/lang/String;->getBytes(Ljava/lang/String;)[B
 
     move-result-object v6
@@ -634,7 +648,7 @@
 
     const-string v2, "Leafia"
 
-    .line 100
+    .line 101
     new-instance v3, Ljava/lang/StringBuilder;
 
     invoke-direct {v3}, Ljava/lang/StringBuilder;-><init>()V
@@ -659,13 +673,13 @@
 
     return-void
 
-    .line 101
+    .line 102
     :cond_95
     sput-boolean v2, Lcom/tcc/iap2server/LeafiaCarPlayEv;->identityArmed:Z
 
     const-string v1, "Leafia"
 
-    .line 102
+    .line 103
     new-instance v4, Ljava/lang/StringBuilder;
 
     invoke-direct {v4}, Ljava/lang/StringBuilder;-><init>()V
@@ -698,7 +712,7 @@
 
     invoke-static {v1, v3}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
 
-    .line 104
+    .line 105
     :cond_c2
     monitor-exit v0
     :try_end_c3
@@ -707,19 +721,19 @@
     :try_start_c3
     const-string v0, "com.tcc.iap2server.Iap2InitInformationMsg"
 
-    .line 105
+    .line 106
     invoke-static {v0}, Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;
 
     move-result-object v0
 
     const-string v1, "iAP2UsedVehicelInformation"
 
-    .line 106
+    .line 107
     invoke-static {v0, v1, v2}, Lcom/tcc/iap2server/LeafiaCarPlayEv;->set(Ljava/lang/Class;Ljava/lang/String;I)V
 
     const-string v1, "iAP2UsedVehicleStatus"
 
-    .line 107
+    .line 108
     invoke-static {v0, v1, v2}, Lcom/tcc/iap2server/LeafiaCarPlayEv;->set(Ljava/lang/Class;Ljava/lang/String;I)V
     :try_end_d3
     .catchall {:try_start_c3 .. :try_end_d3} :catchall_d7
@@ -729,7 +743,7 @@
     :catchall_d4
     move-exception v1
 
-    .line 104
+    .line 105
     :try_start_d5
     monitor-exit v0
     :try_end_d6
@@ -745,7 +759,7 @@
 
     const-string v1, "Leafia"
 
-    .line 109
+    .line 110
     new-instance v2, Ljava/lang/StringBuilder;
 
     const-string v3, "CarPlay EV: identification failed: "
@@ -774,7 +788,7 @@
 
     const-string v0, "mLock"
 
-    .line 140
+    .line 141
     invoke-static {v0}, Lcom/tcc/iap2server/LeafiaCarPlayEv;->field(Ljava/lang/String;)Ljava/lang/reflect/Field;
 
     move-result-object v0
@@ -791,7 +805,7 @@
 .method public static onCreate(Ljava/lang/Object;)V
     .registers 4
 
-    .line 116
+    .line 117
     :try_start_0
     invoke-static {}, Lcom/tcc/iap2server/LeafiaCarPlayEv;->ready()Z
 
@@ -801,7 +815,7 @@
 
     return-void
 
-    .line 117
+    .line 118
     :cond_7
     const-class v0, Lcom/tcc/iap2server/LeafiaCarPlayEv;
 
@@ -809,7 +823,7 @@
     :try_end_a
     .catchall {:try_start_0 .. :try_end_a} :catchall_30
 
-    .line 118
+    .line 119
     :try_start_a
     sget-object v1, Lcom/tcc/iap2server/LeafiaCarPlayEv;->provider:Lcom/tcc/iap2server/LeafiaCarPlayEv$Provider;
 
@@ -819,7 +833,7 @@
 
     return-void
 
-    .line 119
+    .line 120
     :cond_10
     new-instance v1, Lcom/tcc/iap2server/LeafiaCarPlayEv$Provider;
 
@@ -827,18 +841,18 @@
 
     invoke-direct {v1, p0, v2}, Lcom/tcc/iap2server/LeafiaCarPlayEv$Provider;-><init>(Ljava/lang/Object;Ljava/lang/String;)V
 
-    .line 120
+    .line 121
     sput-object v1, Lcom/tcc/iap2server/LeafiaCarPlayEv;->provider:Lcom/tcc/iap2server/LeafiaCarPlayEv$Provider;
     :try_end_19
     .catchall {:try_start_a .. :try_end_19} :catchall_2d
 
-    .line 121
+    .line 122
     :try_start_19
     invoke-virtual {v1}, Lcom/tcc/iap2server/LeafiaCarPlayEv$Provider;->start()V
     :try_end_1c
     .catchall {:try_start_19 .. :try_end_1c} :catchall_25
 
-    .line 122
+    .line 123
     :try_start_1c
     monitor-exit v0
     :try_end_1d
@@ -849,7 +863,7 @@
 
     const-string v0, "CarPlay EV: listener registered"
 
-    .line 123
+    .line 124
     invoke-static {p0, v0}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
     :try_end_24
     .catchall {:try_start_1d .. :try_end_24} :catchall_30
@@ -861,7 +875,7 @@
 
     const/4 v2, 0x0
 
-    .line 121
+    .line 122
     :try_start_27
     sput-object v2, Lcom/tcc/iap2server/LeafiaCarPlayEv;->provider:Lcom/tcc/iap2server/LeafiaCarPlayEv$Provider;
 
@@ -872,7 +886,7 @@
     :catchall_2d
     move-exception p0
 
-    .line 122
+    .line 123
     monitor-exit v0
     :try_end_2f
     .catchall {:try_start_27 .. :try_end_2f} :catchall_2d
@@ -887,7 +901,7 @@
 
     const-string v0, "Leafia"
 
-    .line 125
+    .line 126
     new-instance v1, Ljava/lang/StringBuilder;
 
     const-string v2, "CarPlay EV: start failed: "
@@ -909,7 +923,7 @@
 .method public static onDestroy()V
     .registers 4
 
-    .line 132
+    .line 133
     :try_start_0
     const-class v0, Lcom/tcc/iap2server/LeafiaCarPlayEv;
 
@@ -917,7 +931,7 @@
     :try_end_3
     .catchall {:try_start_0 .. :try_end_3} :catchall_12
 
-    .line 133
+    .line 134
     :try_start_3
     sget-object v1, Lcom/tcc/iap2server/LeafiaCarPlayEv;->provider:Lcom/tcc/iap2server/LeafiaCarPlayEv$Provider;
 
@@ -929,7 +943,7 @@
 
     sput-object v1, Lcom/tcc/iap2server/LeafiaCarPlayEv;->provider:Lcom/tcc/iap2server/LeafiaCarPlayEv$Provider;
 
-    .line 134
+    .line 135
     :cond_d
     monitor-exit v0
 
@@ -952,7 +966,7 @@
 
     const-string v1, "Leafia"
 
-    .line 136
+    .line 137
     new-instance v2, Ljava/lang/StringBuilder;
 
     const-string v3, "CarPlay EV: stop failed: "
@@ -984,7 +998,7 @@
 
     monitor-enter v3
 
-    .line 52
+    .line 53
     :try_start_9
     sget-boolean v4, Lcom/tcc/iap2server/LeafiaCarPlayEv;->checked:Z
 
@@ -1001,13 +1015,13 @@
     :cond_11
     const/4 v4, 0x1
 
-    .line 53
+    .line 54
     :try_start_12
     sput-boolean v4, Lcom/tcc/iap2server/LeafiaCarPlayEv;->checked:Z
     :try_end_14
     .catchall {:try_start_12 .. :try_end_14} :catchall_64
 
-    .line 55
+    .line 56
     :try_start_14
     invoke-static {}, Lcom/tcc/iap2server/LeafiaCarPlayEv;->check()Ljava/lang/String;
 
@@ -1017,7 +1031,7 @@
 
     const-string v0, "Leafia"
 
-    .line 56
+    .line 57
     new-instance v4, Ljava/lang/StringBuilder;
 
     invoke-direct {v4, v1}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
@@ -1042,14 +1056,14 @@
 
     return v0
 
-    .line 57
+    .line 58
     :cond_33
     :try_start_33
     sput-boolean v4, Lcom/tcc/iap2server/LeafiaCarPlayEv;->ok:Z
 
     const-string v1, "Leafia"
 
-    .line 58
+    .line 59
     new-instance v4, Ljava/lang/StringBuilder;
 
     invoke-direct {v4, v0}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
@@ -1074,7 +1088,7 @@
     :try_start_4a
     const-string v1, "Leafia"
 
-    .line 60
+    .line 61
     new-instance v4, Ljava/lang/StringBuilder;
 
     invoke-direct {v4, v2}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
@@ -1091,7 +1105,7 @@
 
     invoke-static {v1, v0}, Landroid/util/Log;->w(Ljava/lang/String;Ljava/lang/String;)I
 
-    .line 62
+    .line 63
     :goto_60
     sget-boolean v0, Lcom/tcc/iap2server/LeafiaCarPlayEv;->ok:Z
     :try_end_62
@@ -1127,19 +1141,19 @@
         }
     .end annotation
 
-    .line 148
+    .line 149
     invoke-virtual {p0, p1}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
 
     move-result-object p0
 
     const/4 p1, 0x1
 
-    .line 149
+    .line 150
     invoke-virtual {p0, p1}, Ljava/lang/reflect/Field;->setAccessible(Z)V
 
     const/4 p1, 0x0
 
-    .line 150
+    .line 151
     invoke-virtual {p0, p1, p2}, Ljava/lang/reflect/Field;->setInt(Ljava/lang/Object;I)V
 
     return-void

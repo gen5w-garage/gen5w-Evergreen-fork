@@ -17,7 +17,7 @@
       "verified": [
         "The firmware package's projection files are byte for byte the Canadian EV6 260903's (the same system image), whose apps run the same code as the Ioniq 5 US 260903"
       ],
-      "notes": "The same build as the Canadian EV6 on 260903: the Ioniq 5 260903 builds on this car's own stock files, with its own Phone Projection menu fix. Awaiting the first real-car test.",
+      "notes": "The same build as the Canadian EV6 on 260903: the Ioniq 5 260903 builds on this car's own stock files, with its own Phone Projection menu fix and the EV features (Google Maps charging stops and preconditioning, Apple Maps EV routing). Awaiting the first real-car test.",
       "stock": {
         "/system/app/HKMC_GPM.apk": "1727919dcef73a929b090b0df3d71c78",
         "/system/app/HKMC_GPM.odex": "9ad42e440d05cda39b536c845afe185b",
@@ -47,17 +47,22 @@
           "93ca43fc7712dbce6c0ceb2e295a341a"
         ],
         "/system/app/HKMC_GPM.apk": [
-          "14c5fa71daa76de39f2851371d47d5cb"
+          "14c5fa71daa76de39f2851371d47d5cb",
+          "fe2746240e7bcc108df96e8d4988a8f0"
         ],
         "/system/app/HKMC_Navi_ExSL.apk": [
           "54e16b7f067c4924aa1422f59ca1b457"
         ],
         "/system/app/Iap2ServerApp.apk": [
-          "cca2ec1b2c44ed52b2c6f03dd23a4838",
-          "ea808e41c48f994ba0e267fe922ee51a"
+          "766ddb66d7eb4de9743a51dcf042a821",
+          "f77ff2674842f8be14d38a855cb12c58"
         ],
         "/system/lib/libautoreceiver_infobank.so": [
+          "37cbe6bfe7462444ca1f6d88013383d9",
           "c08410a8d32a615b1aa805cd8a243d52"
+        ],
+        "/system/lib/libiap2session.so": [
+          "b32703e6d702009da1cca02f4088ad58"
         ]
       }
     },
@@ -105,14 +110,15 @@
           "4d7452a71fc2c120032ef1734d15f0fb"
         ],
         "/system/app/HKMC_GPM.apk": [
+          "436a9849ae1ba5fb59d9511edbdeff62",
           "7c6df0f570677157326b105b6b87bfc2"
         ],
         "/system/app/HKMC_Navi_ExSL.apk": [
           "11a58afc6ebd937d69fa174f565e5e34"
         ],
         "/system/app/Iap2ServerApp.apk": [
-          "cca2ec1b2c44ed52b2c6f03dd23a4838",
-          "ea808e41c48f994ba0e267fe922ee51a"
+          "766ddb66d7eb4de9743a51dcf042a821",
+          "f77ff2674842f8be14d38a855cb12c58"
         ],
         "/system/lib/libautoreceiver_infobank.so": [
           "37cbe6bfe7462444ca1f6d88013383d9",
@@ -138,7 +144,7 @@
       "verified": [
         "Stock projection apps run the same code as the Ioniq 5 US 260903, and the Android Auto library is the US one (owner's kit report, #76; the firmware package's files match it byte for byte)"
       ],
-      "notes": "Uses the Ioniq 5 260903 builds on this car's own stock files, with its own Phone Projection menu fix. EV features (Android Auto and Apple Maps) aren't in it yet. Awaiting the first real-car test.",
+      "notes": "Uses the Ioniq 5 260903 builds on this car's own stock files, with its own Phone Projection menu fix and the EV features (Google Maps charging stops and preconditioning, Apple Maps EV routing): its framework is the Ioniq 5 US 260903's in code. Awaiting the first real-car test.",
       "stock": {
         "/system/app/HKMC_GPM.apk": "1727919dcef73a929b090b0df3d71c78",
         "/system/app/HKMC_GPM.odex": "9ad42e440d05cda39b536c845afe185b",
@@ -168,17 +174,22 @@
           "93ca43fc7712dbce6c0ceb2e295a341a"
         ],
         "/system/app/HKMC_GPM.apk": [
-          "14c5fa71daa76de39f2851371d47d5cb"
+          "14c5fa71daa76de39f2851371d47d5cb",
+          "fe2746240e7bcc108df96e8d4988a8f0"
         ],
         "/system/app/HKMC_Navi_ExSL.apk": [
           "54e16b7f067c4924aa1422f59ca1b457"
         ],
         "/system/app/Iap2ServerApp.apk": [
-          "cca2ec1b2c44ed52b2c6f03dd23a4838",
-          "ea808e41c48f994ba0e267fe922ee51a"
+          "766ddb66d7eb4de9743a51dcf042a821",
+          "f77ff2674842f8be14d38a855cb12c58"
         ],
         "/system/lib/libautoreceiver_infobank.so": [
+          "37cbe6bfe7462444ca1f6d88013383d9",
           "c08410a8d32a615b1aa805cd8a243d52"
+        ],
+        "/system/lib/libiap2session.so": [
+          "b32703e6d702009da1cca02f4088ad58"
         ]
       }
     },
@@ -224,14 +235,15 @@
           "cd8581e0b11490b4733dbb3299b9f9e1"
         ],
         "/system/app/HKMC_GPM.apk": [
-          "1929356d4d7126b28ffd3a6f13392fcf"
+          "1929356d4d7126b28ffd3a6f13392fcf",
+          "2336aec2d5cb3bd72d2c3fbf626539aa"
         ],
         "/system/app/HKMC_Navi_ExSL.apk": [
           "11a58afc6ebd937d69fa174f565e5e34"
         ],
         "/system/app/Iap2ServerApp.apk": [
-          "cca2ec1b2c44ed52b2c6f03dd23a4838",
-          "ea808e41c48f994ba0e267fe922ee51a"
+          "766ddb66d7eb4de9743a51dcf042a821",
+          "f77ff2674842f8be14d38a855cb12c58"
         ],
         "/system/lib/libautoreceiver_infobank.so": [
           "37cbe6bfe7462444ca1f6d88013383d9",
@@ -293,15 +305,15 @@
           "c8e7f957e64297365dcad4668bdbfe51"
         ],
         "/system/app/HKMC_GPM.apk": [
-          "81b85d0b11840422ffed27b5ecffea21",
+          "0415c6df5de23bfe5d96976645638ee1",
           "eaaf50bb30953b0fcaf59b2cf211d709"
         ],
         "/system/app/HKMC_Navi_ExSL.apk": [
           "54e16b7f067c4924aa1422f59ca1b457"
         ],
         "/system/app/Iap2ServerApp.apk": [
-          "cca2ec1b2c44ed52b2c6f03dd23a4838",
-          "ea808e41c48f994ba0e267fe922ee51a"
+          "766ddb66d7eb4de9743a51dcf042a821",
+          "f77ff2674842f8be14d38a855cb12c58"
         ],
         "/system/lib/libautoreceiver_infobank.so": [
           "37cbe6bfe7462444ca1f6d88013383d9",
@@ -358,15 +370,15 @@
           "c8e7f957e64297365dcad4668bdbfe51"
         ],
         "/system/app/HKMC_GPM.apk": [
-          "81b85d0b11840422ffed27b5ecffea21",
+          "0415c6df5de23bfe5d96976645638ee1",
           "eaaf50bb30953b0fcaf59b2cf211d709"
         ],
         "/system/app/HKMC_Navi_ExSL.apk": [
           "54e16b7f067c4924aa1422f59ca1b457"
         ],
         "/system/app/Iap2ServerApp.apk": [
-          "cca2ec1b2c44ed52b2c6f03dd23a4838",
-          "ea808e41c48f994ba0e267fe922ee51a"
+          "766ddb66d7eb4de9743a51dcf042a821",
+          "f77ff2674842f8be14d38a855cb12c58"
         ],
         "/system/lib/libautoreceiver_infobank.so": [
           "37cbe6bfe7462444ca1f6d88013383d9",
@@ -434,9 +446,9 @@
         ],
         "/system/app/Iap2ServerApp.apk": [
           "5303a1acacf9d7433ae0064da676ada9",
-          "cca2ec1b2c44ed52b2c6f03dd23a4838",
+          "766ddb66d7eb4de9743a51dcf042a821",
           "d0eff216b0a36db114bb70396b5fcd29",
-          "ea808e41c48f994ba0e267fe922ee51a"
+          "f77ff2674842f8be14d38a855cb12c58"
         ],
         "/system/lib/libautoreceiver_infobank.so": [
           "37cbe6bfe7462444ca1f6d88013383d9",
@@ -492,15 +504,15 @@
           "c8e7f957e64297365dcad4668bdbfe51"
         ],
         "/system/app/HKMC_GPM.apk": [
-          "81b85d0b11840422ffed27b5ecffea21",
+          "0415c6df5de23bfe5d96976645638ee1",
           "eaaf50bb30953b0fcaf59b2cf211d709"
         ],
         "/system/app/HKMC_Navi_ExSL.apk": [
           "54e16b7f067c4924aa1422f59ca1b457"
         ],
         "/system/app/Iap2ServerApp.apk": [
-          "cca2ec1b2c44ed52b2c6f03dd23a4838",
-          "ea808e41c48f994ba0e267fe922ee51a"
+          "766ddb66d7eb4de9743a51dcf042a821",
+          "f77ff2674842f8be14d38a855cb12c58"
         ],
         "/system/lib/libautoreceiver_infobank.so": [
           "37cbe6bfe7462444ca1f6d88013383d9",
@@ -560,9 +572,9 @@
         ],
         "/system/app/Iap2ServerApp.apk": [
           "5303a1acacf9d7433ae0064da676ada9",
-          "cca2ec1b2c44ed52b2c6f03dd23a4838",
+          "766ddb66d7eb4de9743a51dcf042a821",
           "d0eff216b0a36db114bb70396b5fcd29",
-          "ea808e41c48f994ba0e267fe922ee51a"
+          "f77ff2674842f8be14d38a855cb12c58"
         ],
         "/system/lib/libautoreceiver_infobank.so": [
           "84321500e6921b9222d5b91ff3ca75b2"
@@ -618,8 +630,8 @@
           "11a58afc6ebd937d69fa174f565e5e34"
         ],
         "/system/app/Iap2ServerApp.apk": [
-          "cca2ec1b2c44ed52b2c6f03dd23a4838",
-          "ea808e41c48f994ba0e267fe922ee51a"
+          "766ddb66d7eb4de9743a51dcf042a821",
+          "f77ff2674842f8be14d38a855cb12c58"
         ],
         "/system/lib/libautoreceiver_infobank.so": [
           "c08410a8d32a615b1aa805cd8a243d52"
@@ -675,8 +687,8 @@
           "11a58afc6ebd937d69fa174f565e5e34"
         ],
         "/system/app/Iap2ServerApp.apk": [
-          "cca2ec1b2c44ed52b2c6f03dd23a4838",
-          "ea808e41c48f994ba0e267fe922ee51a"
+          "766ddb66d7eb4de9743a51dcf042a821",
+          "f77ff2674842f8be14d38a855cb12c58"
         ],
         "/system/lib/libautoreceiver_infobank.so": [
           "c08410a8d32a615b1aa805cd8a243d52"
@@ -732,9 +744,9 @@
         ],
         "/system/app/Iap2ServerApp.apk": [
           "5303a1acacf9d7433ae0064da676ada9",
-          "cca2ec1b2c44ed52b2c6f03dd23a4838",
+          "766ddb66d7eb4de9743a51dcf042a821",
           "d0eff216b0a36db114bb70396b5fcd29",
-          "ea808e41c48f994ba0e267fe922ee51a"
+          "f77ff2674842f8be14d38a855cb12c58"
         ],
         "/system/lib/libautoreceiver_infobank.so": [
           "c08410a8d32a615b1aa805cd8a243d52"
@@ -789,8 +801,8 @@
           "502868fcae205762ce295c8bbedb9177"
         ],
         "/system/app/Iap2ServerApp.apk": [
-          "cca2ec1b2c44ed52b2c6f03dd23a4838",
-          "ea808e41c48f994ba0e267fe922ee51a"
+          "766ddb66d7eb4de9743a51dcf042a821",
+          "f77ff2674842f8be14d38a855cb12c58"
         ],
         "/system/lib/libautoreceiver_infobank.so": [
           "2a7ed397693c411a165a13f5886fffab"
@@ -846,9 +858,9 @@
         ],
         "/system/app/Iap2ServerApp.apk": [
           "5303a1acacf9d7433ae0064da676ada9",
-          "cca2ec1b2c44ed52b2c6f03dd23a4838",
+          "766ddb66d7eb4de9743a51dcf042a821",
           "d0eff216b0a36db114bb70396b5fcd29",
-          "ea808e41c48f994ba0e267fe922ee51a"
+          "f77ff2674842f8be14d38a855cb12c58"
         ]
       }
     }

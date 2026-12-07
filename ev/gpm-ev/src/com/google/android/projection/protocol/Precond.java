@@ -370,6 +370,13 @@ public final class Precond {
                 "347d05034e6b25e38f8d0446a6e9f02f4c8f5b786c09e583a500235613514c18";
         static final String SERVICE_EV6_CA_SHA256 =
                 "80bc04d04822464cfedb8878592f04eab8b16351be7aef6c70ff1ec9aa14d021";
+        // Kia EV6 US and Canada 260903 (one system image): the Ioniq 5 US 260903
+        // framework's code, only framework resource ids in popup/OSD classes differ
+        // (deodexed from the firmware package, 2026-12-07; notes/ev-vehicle-commands.md)
+        static final String FRAMEWORK_EV6_260903_SHA256 =
+                "bb996960b89e37ebe8cc206841c70e5f53aa8121e9ccb46c8c433c01fe727bbb";
+        static final String SERVICE_EV6_260903_SHA256 =
+                "9b8bee4f7a8111c78d89c93186f2bcdf4e7175115a8895ce62251319b0cc6190";
 
         private Boolean compatible;  // null = not checked yet
 
@@ -380,7 +387,9 @@ public final class Precond {
                     || (FRAMEWORK_EV6_SHA256.equals(fwSha256)
                             && SERVICE_EV6_SHA256.equals(svcSha256))
                     || (FRAMEWORK_EV6_CA_SHA256.equals(fwSha256)
-                            && SERVICE_EV6_CA_SHA256.equals(svcSha256));
+                            && SERVICE_EV6_CA_SHA256.equals(svcSha256))
+                    || (FRAMEWORK_EV6_260903_SHA256.equals(fwSha256)
+                            && SERVICE_EV6_260903_SHA256.equals(svcSha256));
         }
 
         @Override

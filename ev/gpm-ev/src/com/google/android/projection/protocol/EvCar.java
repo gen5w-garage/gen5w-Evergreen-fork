@@ -30,7 +30,8 @@ import com.hkmc.cluster.NavigationClusterListener;
  * 0xd6) are used only if that library is byte for byte one of those files
  * (HCAN_MD5 / HCAN_260903_MD5), or the Kia EV6 US 260507's (HCAN_EV6_MD5: the same
  * numbers, checked from its own framework in KSubedi's Ultimate Wireless Projection fork),
- * or the Kia EV6 Canada 260206's (HCAN_EV6_CA_MD5: the same numbers, checked by an owner, #48).
+ * or the Kia EV6 Canada 260206's (HCAN_EV6_CA_MD5: the same numbers, checked by an owner, #48),
+ * or the Kia EV6 US/Canada 260903's (HCAN_EV6_260903_MD5: the same code as the Ioniq 5 US 260903's).
  * No VIN is read (Evergreen collects no per-car identity).
  *
  * Sources (numbers as on the Ioniq 5 US 260507 and 260903):
@@ -72,6 +73,8 @@ final class EvCar {
     static final String HCAN_EV6_MD5 = "b9ed02d077649b7c2a589d665f33e2e0";
     // the Kia EV6 Canada 260206's (same 0x0b/0xd6; #48)
     static final String HCAN_EV6_CA_MD5 = "e3928a78928b75949a639af6b8ee0c0d";
+    // the Kia EV6 US/Canada 260903's (its dex is the Ioniq 5 US 260903's; firmware package)
+    static final String HCAN_EV6_260903_MD5 = "ea1d94427d0f9f5dc48ec5c26b1161d1";
 
     private static final String DATC_SERVICE = "com.hkmc.micom.datc";
     private static final String DATC_TOKEN = "com.hkmc.datc.IDATCService";
@@ -663,7 +666,7 @@ final class EvCar {
         if (known == null) {
             String h = md5(HCAN_ODEX);
             boolean ok = HCAN_MD5.equals(h) || HCAN_260903_MD5.equals(h) || HCAN_EV6_MD5.equals(h)
-                    || HCAN_EV6_CA_MD5.equals(h);
+                    || HCAN_EV6_CA_MD5.equals(h) || HCAN_EV6_260903_MD5.equals(h);
             known = Boolean.valueOf(ok);
             sHcanKnown = known;
             Log.i(TAG, "telematics library " + (ok ? "is" : "isn't") + " a verified one (Ioniq 5 US, Kia EV6 US/Canada)");
