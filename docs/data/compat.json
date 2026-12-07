@@ -38,6 +38,7 @@
           "a8ca2abd8235c57a50d580aed8a2de3e",
           "b977e268fbe73cb5637c4413647a7dea",
           "cd98c36db6857ed174757c6010a36494",
+          "d960074adcaffd47a305d8c049a05332",
           "e7c90e78f45f7e6b9c90ddd7a238b566"
         ],
         "/system/app/HKMC_DiPO.apk": [
@@ -76,9 +77,9 @@
       "firmware": "V016.010.260903",
       "status": "testing",
       "verified": [
-        "Stock projection apps run the same code as the Ioniq 5 US 260903, and the Android Auto library is the US one (owner's kit report, #76)"
+        "Stock projection apps run the same code as the Ioniq 5 US 260903, and the Android Auto library is the US one (owner's kit report, #76; the firmware package's files match it byte for byte)"
       ],
-      "notes": "Uses the Ioniq 5 260903 builds on this car's own stock files. EV features (Android Auto and Apple Maps) and the Phone Projection menu fix aren't in it yet: they need this firmware's own files checked. Awaiting the first real-car test.",
+      "notes": "Uses the Ioniq 5 260903 builds on this car's own stock files, with its own Phone Projection menu fix. EV features (Android Auto and Apple Maps) aren't in it yet. Awaiting the first real-car test.",
       "stock": {
         "/system/app/HKMC_GPM.apk": "1727919dcef73a929b090b0df3d71c78",
         "/system/app/HKMC_GPM.odex": "9ad42e440d05cda39b536c845afe185b",
@@ -100,7 +101,15 @@
           "a8ca2abd8235c57a50d580aed8a2de3e",
           "b977e268fbe73cb5637c4413647a7dea",
           "cd98c36db6857ed174757c6010a36494",
+          "d960074adcaffd47a305d8c049a05332",
           "e7c90e78f45f7e6b9c90ddd7a238b566"
+        ],
+        "/system/app/HKMC_DiPO.apk": [
+          "00669e501702786e68057515f4489971",
+          "93ca43fc7712dbce6c0ceb2e295a341a"
+        ],
+        "/system/app/HKMC_GPM.apk": [
+          "14c5fa71daa76de39f2851371d47d5cb"
         ],
         "/system/app/HKMC_Navi_ExSL.apk": [
           "54e16b7f067c4924aa1422f59ca1b457"
@@ -148,6 +157,7 @@
           "a8ca2abd8235c57a50d580aed8a2de3e",
           "b977e268fbe73cb5637c4413647a7dea",
           "cd98c36db6857ed174757c6010a36494",
+          "d960074adcaffd47a305d8c049a05332",
           "e7c90e78f45f7e6b9c90ddd7a238b566"
         ],
         "/system/app/HKMC_DiPO.apk": [
@@ -216,6 +226,7 @@
           "a8ca2abd8235c57a50d580aed8a2de3e",
           "b977e268fbe73cb5637c4413647a7dea",
           "cd98c36db6857ed174757c6010a36494",
+          "d960074adcaffd47a305d8c049a05332",
           "e7c90e78f45f7e6b9c90ddd7a238b566"
         ],
         "/system/app/HKMC_DiPO.apk": [
@@ -280,6 +291,7 @@
           "a8ca2abd8235c57a50d580aed8a2de3e",
           "b977e268fbe73cb5637c4413647a7dea",
           "cd98c36db6857ed174757c6010a36494",
+          "d960074adcaffd47a305d8c049a05332",
           "e7c90e78f45f7e6b9c90ddd7a238b566"
         ],
         "/system/app/HKMC_DiPO.apk": [
@@ -347,6 +359,7 @@
           "a8ca2abd8235c57a50d580aed8a2de3e",
           "b977e268fbe73cb5637c4413647a7dea",
           "cd98c36db6857ed174757c6010a36494",
+          "d960074adcaffd47a305d8c049a05332",
           "e7c90e78f45f7e6b9c90ddd7a238b566"
         ],
         "/system/app/HKMC_DiPO.apk": [
@@ -412,6 +425,7 @@
           "a8ca2abd8235c57a50d580aed8a2de3e",
           "b977e268fbe73cb5637c4413647a7dea",
           "cd98c36db6857ed174757c6010a36494",
+          "d960074adcaffd47a305d8c049a05332",
           "e7c90e78f45f7e6b9c90ddd7a238b566"
         ],
         "/system/app/HKMC_DiPO.apk": [
@@ -472,6 +486,7 @@
           "a8ca2abd8235c57a50d580aed8a2de3e",
           "b977e268fbe73cb5637c4413647a7dea",
           "cd98c36db6857ed174757c6010a36494",
+          "d960074adcaffd47a305d8c049a05332",
           "e7c90e78f45f7e6b9c90ddd7a238b566"
         ],
         "/system/app/HKMC_DiPO.apk": [
@@ -530,6 +545,7 @@
           "a8ca2abd8235c57a50d580aed8a2de3e",
           "b977e268fbe73cb5637c4413647a7dea",
           "cd98c36db6857ed174757c6010a36494",
+          "d960074adcaffd47a305d8c049a05332",
           "e7c90e78f45f7e6b9c90ddd7a238b566"
         ],
         "/system/app/HKMC_DiPO.apk": [
@@ -586,6 +602,7 @@
           "a8ca2abd8235c57a50d580aed8a2de3e",
           "b977e268fbe73cb5637c4413647a7dea",
           "cd98c36db6857ed174757c6010a36494",
+          "d960074adcaffd47a305d8c049a05332",
           "e7c90e78f45f7e6b9c90ddd7a238b566"
         ],
         "/system/app/HKMC_DiPO.apk": [
@@ -641,6 +658,7 @@
           "a8ca2abd8235c57a50d580aed8a2de3e",
           "b977e268fbe73cb5637c4413647a7dea",
           "cd98c36db6857ed174757c6010a36494",
+          "d960074adcaffd47a305d8c049a05332",
           "e7c90e78f45f7e6b9c90ddd7a238b566"
         ],
         "/system/app/HKMC_DiPO.apk": [
@@ -698,6 +716,7 @@
           "a8ca2abd8235c57a50d580aed8a2de3e",
           "b977e268fbe73cb5637c4413647a7dea",
           "cd98c36db6857ed174757c6010a36494",
+          "d960074adcaffd47a305d8c049a05332",
           "e7c90e78f45f7e6b9c90ddd7a238b566"
         ],
         "/system/app/HKMC_DiPO.apk": [
@@ -753,6 +772,7 @@
           "a8ca2abd8235c57a50d580aed8a2de3e",
           "b977e268fbe73cb5637c4413647a7dea",
           "cd98c36db6857ed174757c6010a36494",
+          "d960074adcaffd47a305d8c049a05332",
           "e7c90e78f45f7e6b9c90ddd7a238b566"
         ],
         "/system/app/HKMC_DiPO.apk": [
