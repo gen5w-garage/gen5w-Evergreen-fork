@@ -3,6 +3,65 @@
   "repo": "zpoon/gen5w-Evergreen",
   "variants": [
     {
+      "id": "kia-ev6-us-260903",
+      "name": "Kia EV6",
+      "region": "US",
+      "chip": "TCC803x",
+      "product_prefix": [
+        "CVEV.USA.0000.V016.010.260903",
+        "CVEV.USA.S5W_M.V016.010.260903"
+      ],
+      "years": "2022–2024",
+      "firmware": "V016.010.260903",
+      "status": "testing",
+      "verified": [
+        "The firmware package's projection files are byte for byte the Canadian EV6 260903's (the same system image), whose apps run the same code as the Ioniq 5 US 260903"
+      ],
+      "notes": "The same build as the Canadian EV6 on 260903: the Ioniq 5 260903 builds on this car's own stock files, with its own Phone Projection menu fix. Awaiting the first real-car test.",
+      "stock": {
+        "/system/app/HKMC_GPM.apk": "1727919dcef73a929b090b0df3d71c78",
+        "/system/app/HKMC_GPM.odex": "9ad42e440d05cda39b536c845afe185b",
+        "/system/app/HKMC_DiPO.apk": "73580b71ef93869e3cfe38cc85bac744",
+        "/system/app/HKMC_DiPO.odex": "fe1b023d08d02f12ed418f413d31e2f4",
+        "/system/app/Iap2ServerApp.apk": "fde208439f993986a60396e759797a01",
+        "/system/app/Iap2ServerApp.odex": "f4829c4032eb77ae9664f9fb12015e67",
+        "/system/app/HKMC_Navi_ExSL.apk": "98ed8950556d945e37de1176cbb01f9e",
+        "/system/app/HKMC_Navi_ExSL.odex": "2b6d2a9c6058a227cbc4dad4174e129e",
+        "/system/lib/libautoreceiver_infobank.so": "48ee793af8b86052503b8c952b034731"
+      },
+      "built": {
+        "/system/app/HKMC_BtSettings.apk": [
+          "3a8b442c13259943a8726fbc15a00fb9",
+          "4b56912c836261cafecad6ae2b1407a6",
+          "575ac7eb4e01e0111b444697b9f6a4e8",
+          "596b0e80ad2b807dee899593f1ca17d8",
+          "93ecaa97597a79be2a10728e45c72b33",
+          "a8ca2abd8235c57a50d580aed8a2de3e",
+          "b977e268fbe73cb5637c4413647a7dea",
+          "cd98c36db6857ed174757c6010a36494",
+          "d960074adcaffd47a305d8c049a05332",
+          "e7c90e78f45f7e6b9c90ddd7a238b566"
+        ],
+        "/system/app/HKMC_DiPO.apk": [
+          "00669e501702786e68057515f4489971",
+          "93ca43fc7712dbce6c0ceb2e295a341a"
+        ],
+        "/system/app/HKMC_GPM.apk": [
+          "14c5fa71daa76de39f2851371d47d5cb"
+        ],
+        "/system/app/HKMC_Navi_ExSL.apk": [
+          "54e16b7f067c4924aa1422f59ca1b457"
+        ],
+        "/system/app/Iap2ServerApp.apk": [
+          "cca2ec1b2c44ed52b2c6f03dd23a4838",
+          "ea808e41c48f994ba0e267fe922ee51a"
+        ],
+        "/system/lib/libautoreceiver_infobank.so": [
+          "c08410a8d32a615b1aa805cd8a243d52"
+        ]
+      }
+    },
+    {
       "id": "kia-ev6-us-260507",
       "name": "Kia EV6",
       "region": "US",

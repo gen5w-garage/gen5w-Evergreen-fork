@@ -62,7 +62,7 @@ On the newest head unit software:
 
 | Car | Software |
 |---|---|
-| Kia EV6 (US) | 260507 |
+| Kia EV6 (US) | 260903 or 260507 |
 | Hyundai Ioniq 5 (US, 2022–2024, including the 2024 SE) | 260507 or 260903 |
 | Hyundai Ioniq 6 (US) | 260903 |
 | Kia Sportage and Sportage Hybrid (US) | 260507 |
