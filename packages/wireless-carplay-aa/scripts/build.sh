@@ -7,19 +7,25 @@
 # Output goes to $BUILD_DIR/<part>/, where the parts pick it up.
 #
 # EV features: a manifest line whose part ends in "+ev" (e.g. "2_tbt+ev app
-# HKMC_GPM neev/HKMC_GPM.ev.lpd <md5>") is the EV build of that file (turn-by-turn
-# plus egmp-aa-ev-feat's EV routing, preconditioning and logging). It replaces the
-# plain line for the same part and file, unless an empty EVERGREEN-NO-EV file sits
-# next to our NEMESIS.data on the install drive. A car with no +ev lines builds as
-# before. $BUILD_DIR/ev records whether any EV build went in (1 or 0) for the install log.
-# The EV features fall back on their own, so one that doesn't fit this car's files never
-# takes out the other or drops the car to basic mode:
-# - the EV builds of files that also have a plain line (GPM and the Android Auto library:
-#   the Android Auto EV features) go in all together or not at all; if one can't be built,
-#   those files get their plain build;
-# - a file with only a +ev line (libiap2session.so, for CarPlay EV routing: the plain
-#   build leaves it stock) is built if it fits, and otherwise stays stock.
-# Only a plain line that doesn't fit stops the build, as before.
+# HKMC_GPM neev/HKMC_GPM.ev.lpd <md5>") is the EV build of that file. The EV lines
+# make two halves, each built or left out on its own:
+#  - Android Auto's EV features: the +ev lines for files that also have a plain line
+#    (the EV GPM, the EV AA library: egmp-aa-ev-feat's EV routing, preconditioning and
+#    logging). They replace the plain lines for the same files, all of them or none:
+#    if one can't be built (a "code" line whose code doesn't match, a stock file the
+#    EV patch doesn't fit), the half is dropped and those files get their plain build.
+#  - CarPlay EV routing: the +ev lines for files that have no plain line (the plain
+#    build leaves them stock: the EV session library, CARPLAY_EV_LIB). One that can't
+#    be built stays stock; part 2 then also leaves our CarPlay EV libraries out, and
+#    puts the stock library back and takes them out when an earlier install had them.
+# Neither half's failure stops the build or touches the other half; only a plain line
+# that doesn't fit does (basic mode). Switches, read at each install and update:
+#  persist.eg.aa_ev=0 or EVERGREEN-NO-AA-EV leaves Android Auto's half out,
+#  persist.eg.carplay_ev=0 or EVERGREEN-NO-CARPLAY-EV leaves CarPlay's half out,
+#  EVERGREEN-NO-EV leaves both out
+# (the markers: empty files next to our NEMESIS.data on the install drive). A car with
+# no +ev lines builds as before. $BUILD_DIR/ev records whether any EV build went in, and
+# $BUILD_DIR/aa_ev and $BUILD_DIR/carplay_ev each half (1 or 0).
 #
 # Code lines: "<part> code <App> <patch> <md5 of the result dex>" build an app from
 # the dex inside the car's own stock .odex (`lpatch odexdex`, as the universal build
@@ -151,13 +157,46 @@ build_one() {
     return 0
 }
 
-# EV builds wanted? Yes unless EVERGREEN-NO-EV is on the install drive.
-ev_wanted() {
+# on_install_drive <marker>: the marker is next to our NEMESIS.data on the install drive
+on_install_drive() {
     local _d
     for _d in /storage/usb0 /storage/usb1 /storage/usb2 /mnt/media_rw/usb0 /mnt/media_rw/usb1 /mnt/media_rw/usb2; do
-        [ -f "$_d/EVERGREEN-NO-EV" ] || continue
-        grep -q 'wireless\.carplay\.aa\.zip' "$_d/NEMESIS.data" 2>/dev/null && return 1
+        [ -f "$_d/$1" ] || continue
+        grep -q 'wireless\.carplay\.aa\.zip' "$_d/NEMESIS.data" 2>/dev/null && return 0
     done
+    return 1
+}
+
+# EV builds wanted? Yes unless EVERGREEN-NO-EV is on the install drive.
+ev_wanted() {
+    ! on_install_drive EVERGREEN-NO-EV
+}
+
+# half_wanted <switch> <marker>: that EV half is wanted unless persist.eg.<switch> is 0 or
+# <marker> is on the install drive; HALF_WHY says which.
+half_wanted() {
+    if [ "$(getprop "persist.eg.$1" 2>/dev/null)" = 0 ]; then
+        HALF_WHY="persist.eg.$1=0"
+        return 1
+    fi
+    if on_install_drive "$2"; then
+        HALF_WHY="$2 on the install drive"
+        return 1
+    fi
+    return 0
+}
+
+CARPLAY_EV_LIB=libiap2session.so
+
+# aa_ev_complete <manifest> <done list>: every file of Android Auto's EV half (a +ev line
+# and a plain line) got an EV build
+aa_ev_complete() {
+    local _p _k _n _x _s
+    while read -r _p _k _n _x _s; do
+        case "$_p" in *+ev) ;; *) continue ;; esac
+        plain_line "$1" "${_p%+ev}" "$_n" || continue
+        case "$2" in *" ${_p%+ev}/$_n "*) ;; *) return 1 ;; esac
+    done < "$1"
     return 0
 }
 
@@ -170,22 +209,11 @@ plain_line() {
     return 1
 }
 
-# ev_complete <manifest> <done list>: every file with both a +ev line and a plain line
-# got an EV build
-ev_complete() {
-    local _p _k _n _x _s
-    while read -r _p _k _n _x _s; do
-        case "$_p" in *+ev) ;; *) continue ;; esac
-        plain_line "$1" "${_p%+ev}" "$_n" || continue
-        case "$2" in *" ${_p%+ev}/$_n "*) ;; *) return 1 ;; esac
-    done < "$1"
-    return 0
-}
-
 build_payloads() {
-    local _v _m _part _kind _name _patch _want _l _ev=0 _evn=0 _done=" " _keep _evl
+    local _v _m _part _kind _name _patch _want _l _ha=0 _hc=0 _aa=0 _cp=0 _evn=0 _done=" " _aadone=" " _cpdone=" " _left=" "
     _v=$(car_variant) || { log "FAIL: no patch set for this car"; return 1; }
-    if [ "$_v" = auto ]; then   # the universal build (scripts/universal.sh)
+    if [ "$_v" = auto ]; then   # the universal build (scripts/universal.sh): no EV lines
+        rm -f "$BUILD_DIR/2_tbt/$CARPLAY_EV_LIB" 2>/dev/null
         universal_rebuilt || universal_build || return 1
         build_optional
         return 0
@@ -198,42 +226,75 @@ build_payloads() {
         return 1
     fi
     mkdir -p "$BUILD_DIR/2_tbt" "$BUILD_DIR/3_bridge" || return 1
-    if grep -q '^[^ ]*+ev ' "$_m"; then
-        if ev_wanted; then
-            _ev=1
-        else
+    # the halves this set has: Android Auto's (+ev lines for files that also have a plain
+    # line) and CarPlay's (+ev lines for files with none)
+    while read -r _part _kind _name _patch _want; do
+        case "$_part" in *+ev) ;; *) continue ;; esac
+        if plain_line "$_m" "${_part%+ev}" "$_name"; then _ha=1; else _hc=1; fi
+    done < "$_m"
+    if [ $_ha = 1 ] || [ $_hc = 1 ]; then
+        if ! ev_wanted; then
             log "EVERGREEN-NO-EV on the install drive: turn-by-turn build without the EV features"
+        else
+            if [ $_ha = 1 ]; then
+                if half_wanted aa_ev EVERGREEN-NO-AA-EV; then
+                    _aa=1
+                else
+                    log "Android Auto EV features left out ($HALF_WHY): the turn-by-turn GPM and AA library without them"
+                fi
+            fi
+            if [ $_hc = 1 ]; then
+                if half_wanted carplay_ev EVERGREEN-NO-CARPLAY-EV; then
+                    _cp=1
+                else
+                    log "CarPlay EV routing left out ($HALF_WHY): the stock $CARPLAY_EV_LIB stays"
+                fi
+            fi
         fi
     fi
-    # the EV lines first: one that doesn't fit is left out (see the top), never an error
-    if [ $_ev = 1 ]; then
+    # the EV lines first, each half on its own; for each file the first line that fits
+    if [ $_aa = 1 ] || [ $_cp = 1 ]; then
         while read -r _part _kind _name _patch _want; do
             case "$_part" in *+ev) ;; *) continue ;; esac
             _part=${_part%+ev}
-            case "$_done" in *" $_part/$_name "*) continue ;; esac
-            if build_one "$_part" "$_kind" "$_name" "$_patch" "$_want" optional; then
-                _done="$_done$_part/$_name "
-                _evn=$((_evn + 1))
-            elif ! plain_line "$_m" "$_part" "$_name"; then
-                log "EV build without $_part/$_name: it doesn't fit this car's files, so the stock $_name stays"
+            case "$_aadone$_cpdone" in *" $_part/$_name "*) continue ;; esac
+            if plain_line "$_m" "$_part" "$_name"; then
+                [ $_aa = 1 ] || continue
+                if build_one "$_part" "$_kind" "$_name" "$_patch" "$_want" optional; then
+                    _aadone="$_aadone$_part/$_name "
+                fi
+            else
+                [ $_cp = 1 ] || continue
+                if build_one "$_part" "$_kind" "$_name" "$_patch" "$_want" optional; then
+                    _cpdone="$_cpdone$_part/$_name "
+                else
+                    case "$_left" in *" $_part/$_name "*) ;; *) _left="$_left$_part/$_name " ;; esac
+                fi
             fi
         done < "$_m"
-        if ! ev_complete "$_m" "$_done"; then
-            log "the EV build doesn't fit this car's files: building without the EV features for the files that have a plain build"
-            _keep=" "
-            for _l in $_done; do
-                if plain_line "$_m" "${_l%%/*}" "${_l#*/}"; then
-                    rm -f "$BUILD_DIR/$_l.apk" "$BUILD_DIR/$_l" 2>/dev/null
-                    _evn=$((_evn - 1))
-                else
-                    _keep="$_keep$_l "
-                fi
+        # an EV-only file none of whose lines fit stays stock
+        for _l in $_left; do
+            case "$_cpdone" in *" $_l "*) continue ;; esac
+            log "CarPlay EV routing without $_l: it doesn't fit this car's files, so the stock ${_l#*/} stays; the rest goes on"
+        done
+        if [ $_aa = 1 ] && ! aa_ev_complete "$_m" "$_aadone"; then
+            log "the Android Auto EV build doesn't fit this car's files: building without the EV features (CarPlay EV routing goes on)"
+            for _l in $_aadone; do
+                rm -f "$BUILD_DIR/$_l.apk" "$BUILD_DIR/$_l" 2>/dev/null
             done
-            _done=$_keep
+            _aadone=" "
         fi
-        [ $_evn -gt 0 ] || _ev=0
+        [ "$_aadone" != " " ] || _aa=0
+        [ "$_cpdone" != " " ] || _cp=0
+        for _l in $_aadone $_cpdone; do _evn=$((_evn + 1)); done
+        _done="$_aadone${_cpdone# }"
     fi
-    _evl=$_done
+    # part 2 installs the session library whenever it finds one here: if this build didn't
+    # make it, take out what an earlier build that never reached the install left behind
+    case "$_cpdone" in
+        *" 2_tbt/$CARPLAY_EV_LIB "*) ;;
+        *) rm -f "$BUILD_DIR/2_tbt/$CARPLAY_EV_LIB" 2>/dev/null ;;
+    esac
     # then the plain lines, for each file the first one that fits
     while read -r _part _kind _name _patch _want; do
         [ -n "$_part" ] || continue
@@ -254,7 +315,9 @@ build_payloads() {
         log "FAIL: no line of $_m builds $_part/$_name on this unit"
         return 1
     done < "$_m"
-    echo $_ev > "$BUILD_DIR/ev"
+    if [ $_evn -gt 0 ]; then echo 1; else echo 0; fi > "$BUILD_DIR/ev"
+    echo $_aa > "$BUILD_DIR/aa_ev"
+    echo $_cp > "$BUILD_DIR/carplay_ev"
     # a set without a library line (the car's Android Auto library has no patch yet):
     # part 2 leaves the library stock, so only Android Auto turn-by-turn on the cluster is missing
     rm -f "$BUILD_DIR/2_tbt/no-lib" 2>/dev/null
@@ -262,7 +325,7 @@ build_payloads() {
         : > "$BUILD_DIR/2_tbt/no-lib" || return 1
         log "no Android Auto library patch for this car yet: the library stays stock (Android Auto turn-by-turn on the cluster isn't in this build)"
     fi
-    [ $_ev = 1 ] && log "EV features: $_evn file(s) built with them:${_evl% }"
+    [ $_evn -gt 0 ] && log "EV features: $_evn file(s) built (Android Auto EV $_aa, CarPlay EV routing $_cp)"
     build_optional
     return 0
 }

@@ -26,7 +26,10 @@ What it adds for Android Auto with Google Maps:
 - **On by default** on supported cars. An empty `EVERGREEN-NO-EV` file next to
   `NEMESIS.data` on the install drive installs the plain turn-by-turn build
   instead. Preconditioning keeps the car's own *battery conditioning* setting as
-  its off switch, as it does today.
+  its off switch, as it does today. Android Auto's EV features and CarPlay EV
+  routing can each be left out alone (`persist.eg.aa_ev=0` or `EVERGREEN-NO-AA-EV`,
+  `persist.eg.carplay_ev=0` or `EVERGREEN-NO-CARPLAY-EV`), and a half that doesn't fit
+  the car's files is left out without touching the other (`scripts/build.sh`).
 - **First release: Hyundai Ioniq 5 US on 260507 only.** That's what
   egmp-aa-ev-feat is proven on, and the maintainer's car can supply the stock
   files and the testing. 260903 comes next (see "Later").

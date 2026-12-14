@@ -39,7 +39,7 @@ On the same cars, Evergreen includes [egmp-carplay-ev-routing](https://github.co
 
 If the car isn't listed under Vehicles, remove it on both sides (the iPhone from the head unit's Bluetooth devices; the car from the iPhone's Bluetooth and CarPlay settings), pair again and repeat the steps.
 
-Don't want the EV features (Android Auto and CarPlay)? Put an empty file named `EVERGREEN-NO-EV` next to `NEMESIS.data` on the install drive.
+Don't want the EV features (Android Auto and CarPlay)? Put an empty file named `EVERGREEN-NO-EV` next to `NEMESIS.data` on the install drive. To leave out only CarPlay's or only Android Auto's, use `EVERGREEN-NO-CARPLAY-EV` or `EVERGREEN-NO-AA-EV` instead (or, from a root shell on the head unit, `setprop persist.eg.carplay_ev 0` or `setprop persist.eg.aa_ev 0` before installing).
 
 ### Fixes for problems in the stock software
 - **USB drives no longer block wireless Android Auto.** On stock software, plugging in a USB drive can lock out wireless Android Auto until the head unit restarts.

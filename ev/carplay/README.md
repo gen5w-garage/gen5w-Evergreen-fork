@@ -16,8 +16,12 @@ Apple Maps EV routing for Evergreen, from Isaac Wisdom's
   used. Shipped as `patches/common/libiap2session.ev.lpd`, a `2_tbt+ev file` line in the
   EV sets (neev, neev23_260903, ev6, ev6_ca). The plain build has no line for this
   library, so on a car whose library isn't that stock file (or is missing) `scripts/build.sh`
-  leaves it stock and builds the rest, the Android Auto EV features included. The other way
-  round, a car whose GPM doesn't fit the EV build keeps CarPlay EV routing.
+  leaves it stock and builds the rest of the EV set (no CarPlay EV routing, the Android Auto EV
+  features as before). The same happens on purpose with `persist.eg.carplay_ev=0` or an
+  empty `EVERGREEN-NO-CARPLAY-EV` on the install drive; part 2 then also puts the stock
+  library back and removes our two libraries if an earlier install had them. Android
+  Auto's EV features are a half of their own: their switch (`persist.eg.aa_ev`), or their
+  build not fitting, leaves CarPlay EV routing as it is.
 - `libcarplayev.so` (Isaac's `ev_extension.c`, `bridge_core.c`, `bridge_jni.c`, unchanged)
   and `libcarplayidentity.so` (`identity.c`, `recipe_gate.s`), our builds, in
   `packages/wireless-carplay-aa/comp/2_tbt/files/`; part 2 puts them in `/system/lib` with
