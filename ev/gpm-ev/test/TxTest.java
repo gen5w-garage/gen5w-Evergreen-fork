@@ -64,6 +64,23 @@ public final class TxTest {
                 && EvCar.HCAN_EV6_CA_MD5.equals("e3928a78928b75949a639af6b8ee0c0d"),
                 "EV6 Canada automotive / automotive-service SHA-256 and hcan md5 (#48)");
         pass++;
+        check(Precond.HkmcVehicle.isVerifiedFramework(
+                Precond.HkmcVehicle.FRAMEWORK_EV6_260903_SHA256,
+                Precond.HkmcVehicle.SERVICE_EV6_260903_SHA256), "Kia EV6 US/Canada 260903 framework verified");
+        pass++;
+        check(!Precond.HkmcVehicle.isVerifiedFramework(
+                Precond.HkmcVehicle.FRAMEWORK_EV6_260903_SHA256,
+                Precond.HkmcVehicle.SERVICE_260903_SHA256), "EV6 260903 framework with the Ioniq 5 260903 service rejected");
+        pass++;
+        check(Precond.HkmcVehicle.FRAMEWORK_EV6_260903_SHA256.equals("bb996960b89e37ebe8cc206841c70e5f53aa8121e9ccb46c8c433c01fe727bbb")
+                && Precond.HkmcVehicle.SERVICE_EV6_260903_SHA256.equals("9b8bee4f7a8111c78d89c93186f2bcdf4e7175115a8895ce62251319b0cc6190")
+                && EvCar.HCAN_EV6_260903_MD5.equals("ea1d94427d0f9f5dc48ec5c26b1161d1"),
+                "EV6 260903 automotive / automotive-service SHA-256 and hcan md5");
+        pass++;
+        check(EvModelSender.roadCar("CVEV.USA.S5W_M.V016.010.260903") == 0
+                && EvModelSender.roadCar("CVEV.CAN.0000.V016.010.260903") == 0,
+                "Kia EV6 on 260903 gets the EV6's road load");
+        pass++;
         check(EvModelSender.roadCar("CVEV.CAN.0000.V015.011.260206") == 0,
                 "Kia EV6 Canada gets the EV6's road load");
         pass++;

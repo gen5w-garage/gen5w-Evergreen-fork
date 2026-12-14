@@ -25,7 +25,7 @@ Evergreen installs from a USB drive through [NEMESIS](https://github.com/xwtk/hm
 - **The car's own navigation comes back normally** once you stop using phone directions.
 
 ### For EV drivers (Android Auto with Google Maps)
-On supported EVs (so far the Hyundai Ioniq 5, US and Canada, on 260507 and 260903, and the Kia EV6, US on 260507 and Canada on 260206, *in testing*), Evergreen includes the EV features from [egmp-aa-ev-feat](https://github.com/willemcvu/egmp-aa-ev-feat):
+On supported EVs (so far the Hyundai Ioniq 5, US and Canada, on 260507 and 260903, and the Kia EV6, US on 260507 and 260903 and Canada on 260206 and 260903, *in testing*), Evergreen includes the EV features from [egmp-aa-ev-feat](https://github.com/willemcvu/egmp-aa-ev-feat):
 - **Charging stops planned from your real battery level.** Google Maps uses the car's live battery data to plan charging stops and show your arrival percentage.
 - **Battery preconditioning on the way to a fast charger**, when the car's own *battery conditioning* setting is on.
 - **EV drive logs** that you can copy to a USB drive (create a folder named `egmp-aa-ev-logs` on the drive).
@@ -62,7 +62,7 @@ On the newest head unit software:
 
 | Car | Software |
 |---|---|
-| Kia EV6 (US) | 260507 |
+| Kia EV6 (US) | 260903 or 260507 |
 | Hyundai Ioniq 5 (US, 2022–2024, including the 2024 SE) | 260507 or 260903 |
 | Hyundai Ioniq 6 (US) | 260903 |
 | Kia Sportage and Sportage Hybrid (US) | 260507 |
@@ -73,7 +73,7 @@ Being tested:
 |---|---|
 | Hyundai Palisade (US, 2025) | 260903 |
 | Hyundai Ioniq 5 (Canada) | 260903 or 260206 |
-| Kia EV6 (Canada) | 260206 |
+| Kia EV6 (Canada) | 260903 or 260206 |
 | Kia EV6 (Korea) | 260902 |
 
 See the [compatibility page](https://zpoon.github.io/gen5w-Evergreen/) for the full, current list.
