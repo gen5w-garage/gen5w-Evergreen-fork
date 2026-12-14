@@ -4,6 +4,7 @@
 id carplay-core-wifi
 file /system/lib/libCarPlayCore.so
 native ef49c09b7ab5eb72298f9973443b66b3 kr-v039-accepts-wifi-natively
+native 36c65d80ea46f833f84c7567f43ffc2b 260903-screen-patched
 verify 0xfbaa 36 716b0c3bd1eb2e0c945ed2266acbcb2a 415f6f835e41c14f046540d9686bba32
 patch 0xfbba ff
 patch 0xfbbb f7
