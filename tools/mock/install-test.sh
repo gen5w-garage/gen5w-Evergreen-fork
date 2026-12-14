@@ -298,6 +298,9 @@ if hook scripts/pre.sh > "$X/pre.log" 2>&1; then
     if [ -s "$X/write.failed" ] && grep -q 'unit is back to stock' "$X/post.log"; then
         # the failed install was undone already (feature off, no reboot in between): nothing for the uninstall to do
         echo "Android Auto's saved Bluetooth address after uninstall (failed install, undone before): $([ -f "$_key" ] && echo kept || echo removed)"
+    elif ! grep -q '^aa_bt_key_reset()' "$X/pkg/scripts/common.sh"; then
+        # a package from before the reset (an older release): its uninstall never touches the file
+        echo "Android Auto's saved Bluetooth address after uninstall: not checked (this package's uninstall has no reset)"
     elif [ $_keep = 1 ]; then
         echo "Android Auto's saved Bluetooth address after uninstall (feature was on before the install): $([ -f "$_key" ] && echo kept || echo removed)"
         [ -f "$_key" ] || ok=0
@@ -340,11 +343,16 @@ if hook scripts/pre.sh > "$X/pre.log" 2>&1; then
     _left=$(ls "$R/data/dalvik-cache" | grep '^system@app@' | tr '\n' ' ')
     [ -z "$_left" ] || { echo "dalvik cache left after uninstall: $_left"; ok=0; }
     # NEMESIS Manager's status line under "Installing..." (`nemesis ui status`), cut at 40 characters there
-    _ui=$(grep -c '^ui status ' "$X/nemesis.calls" 2>/dev/null)
+    _ui=$(grep -c '^ui status ' "$X/nemesis.calls" 2>/dev/null) || true
     _long=$(grep '^ui status ' "$X/nemesis.calls" 2>/dev/null | cut -c11- | awk 'length > 40' | head -3)
-    echo "status lines for NEMESIS Manager: ${_ui:-0}"
-    [ "${_ui:-0}" -gt 0 ] || { echo "no status line was shown during the install"; ok=0; }
-    [ -z "$_long" ] || { echo "status lines over 40 characters: $_long"; ok=0; }
+    if ! grep -q '^ui_status()' "$X/pkg/scripts/common.sh"; then
+        # a package from before the status lines (an older release)
+        echo "status lines for NEMESIS Manager: not checked (this package shows none)"
+    else
+        echo "status lines for NEMESIS Manager: ${_ui:-0}"
+        [ "${_ui:-0}" -gt 0 ] || { echo "no status line was shown during the install"; ok=0; }
+        [ -z "$_long" ] || { echo "status lines over 40 characters: $_long"; ok=0; }
+    fi
     if diff -q "$X/before.md5" "$X/after.md5" > /dev/null; then
         echo "UNINSTALL -> identical to stock"
     else
