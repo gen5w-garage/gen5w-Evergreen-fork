@@ -27,6 +27,7 @@ jobs:
   changes:
     name: What changed
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     outputs:
       lpatch: ${{ steps.f.outputs.lpatch }}
       ev6aac: ${{ steps.f.outputs.ev6aac }}
@@ -78,6 +79,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.lpatch == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -107,6 +109,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.ev6aac == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -147,6 +150,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.kits == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -177,6 +181,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.package == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -220,6 +225,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.ev == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
