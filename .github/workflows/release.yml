@@ -7,7 +7,8 @@ name: Release
 # site and README link to releases/latest). Plain v<package-version> tags must be on main.
 # CI runs in full first; nothing is published unless every check passes. The
 # release carries the installable package, the four Leafia kit sizes and SHA256SUMS, all
-# built from exactly the tagged commit.
+# built from exactly the tagged commit. They are built in a read-only job; only the
+# publish job, which runs no code from the repository, can write.
 
 on:
   push:
@@ -21,12 +22,13 @@ jobs:
     name: CI
     uses: ./.github/workflows/ci.yml
 
-  publish:
-    name: Publish release
+  build:
+    name: Build the release files
     needs: ci
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write   # create the release; the only job that can write
+    timeout-minutes: 15
+    outputs:
+      beta: ${{ steps.kind.outputs.beta }}
 
     steps:
       - name: Checkout the tagged commit
@@ -56,9 +58,11 @@ jobs:
             echo "$GITHUB_REF_NAME is not on main; releases are only made from main"; exit 1; }
 
       - name: Tag must match the package version
+        env:
+          VERSION: ${{ steps.kind.outputs.version }}
         run: |
           v=$(sed -n 's/^package-version=//p' packages/wireless-carplay-aa/NEMESIS.data | tr -d '"')
-          [ "${{ steps.kind.outputs.version }}" = "v$v" ] || {
+          [ "$VERSION" = "v$v" ] || {
             echo "tag $GITHUB_REF_NAME does not match package-version $v in packages/wireless-carplay-aa/NEMESIS.data"; exit 1; }
 
       - name: Build the package and the kit
@@ -74,10 +78,31 @@ jobs:
           (cd release && sha256sum -- *.zip > SHA256SUMS)
           cat release/SHA256SUMS
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+
+  publish:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write   # create the release; the only job that can write
+
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-          BETA: ${{ steps.kind.outputs.beta }}
+          GH_REPO: ${{ github.repository }}
+          BETA: ${{ needs.build.outputs.beta }}
         run: |
           cat > notes.md <<EOF
           ## Install
