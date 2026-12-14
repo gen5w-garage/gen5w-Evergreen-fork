@@ -2,7 +2,7 @@ name: CI
 
 on:
   pull_request:
-    branches: [main, 'release-*']
+    branches: [main, 'release-*', 'beta/**']  # beta/<version>: each release's beta branch
   push:
     branches: [main]
   # the release workflow runs all of CI first
