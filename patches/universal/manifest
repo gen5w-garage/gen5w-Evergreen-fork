@@ -2,11 +2,11 @@
 # app lines: <part> app <App> <md5 of the dex inside the stock .odex> <patch> <md5 of the result dex>
 # file lines: <part> file <library> <md5 of the stock library> <patch> <md5 of the result>
 # A car gets the full build only if every app and the library match a line here.
-2_tbt app HKMC_GPM fcd9285700d766d4a75ef9b089dba1e3 universal/HKMC_GPM.tbt.fcd92857.lpd 02486cf01d86dd019ffa77805b580335
+2_tbt app HKMC_GPM fcd9285700d766d4a75ef9b089dba1e3 universal/HKMC_GPM.tbt.fcd92857.lpd 10f1bcacc48df40c99942b63f5f8e81e
 2_tbt app HKMC_DiPO 77a5160a52ab0f93ab2b14db884b3343 universal/HKMC_DiPO.tbt.77a5160a.lpd 832c63437d2c952341aeaf60b5a29cfd
 2_tbt app HKMC_Navi_ExSL 7dc811232a9171a18c53c337672a4e9c universal/HKMC_Navi_ExSL.tbt.7dc81123.lpd 1c8af28607def8f4db5b46c75b44b799
 3_bridge app HKMC_DiPO 77a5160a52ab0f93ab2b14db884b3343 universal/HKMC_DiPO.bridge.77a5160a.lpd ae03f6b2e682c1d70caa6c24bb56d233
-2_tbt app HKMC_GPM b0a8811e819ffa2cdb87a2dbc54905ec universal/HKMC_GPM.tbt.b0a8811e.lpd de1267a5c9dbd634ee4936e84f5465fc
+2_tbt app HKMC_GPM b0a8811e819ffa2cdb87a2dbc54905ec universal/HKMC_GPM.tbt.b0a8811e.lpd 23c0fa695e118afe11bd46266bf4291e
 2_tbt app HKMC_DiPO 8a71b8287cdc9683495ff19dab6c932b universal/HKMC_DiPO.tbt.8a71b828.lpd 14bcd8320a53f4d47dd22b666571c3aa
 2_tbt app Iap2ServerApp 30a34f8331e3c74a18c0241a28a036ea universal/Iap2ServerApp.tbt.30a34f83.lpd e897a9e0ee600292c7ee5e817580c2e1
 2_tbt app HKMC_Navi_ExSL 16e7883de1f5382e086cadca85f73800 universal/HKMC_Navi_ExSL.tbt.16e7883d.lpd 668e53833f81ef72f98bbc6fe7b237be
