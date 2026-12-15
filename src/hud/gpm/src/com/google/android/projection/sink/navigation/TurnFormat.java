@@ -29,7 +29,7 @@ import java.io.FileReader;
  * 2. AR HUD 3D chevrons mapped inside the car's own windows (0.3 mi, or 1.1 mi for exits and forks);
  *    before that, GPM's own output without its empty bar, with the car's own flat card where GPM's
  *    projection icon is another picture (see card()). Inside the window the display starts at
- *    once, whatever junctions the car's navigation shows on the way.
+ *    once, whatever junctions the car's navigation shows on the way (the lane box shows those).
  * 3. Inside the window, the distance in the car's own steps (10 ft, 50 ft, 0.1 mi; m/km for metric)
  *    and the car's distance bar, full when the display starts and emptying steadily to the turn,
  *    moving in 1 % steps between Google's reports when smooth.
@@ -50,6 +50,19 @@ public final class TurnFormat {
     private static volatile boolean sArHudFlagCache = false;
     private static volatile long sLastArHudCheckTime = 0;
     private static volatile Boolean sArSmoothForTest = null;
+
+    /**
+     * persist.eg.side_roads: where the 3D turn's other roads at the junction (SIDE on code 13) come
+     * from. "off": none from the car's map, the slight turn's fixed picture kept; "lanes": the ways
+     * the step's own lanes point; "map" (also unset or any other value): the car's map, as before
+     * the switch; "both": the lanes where they give a picture, else the car's map.
+     */
+    public static final String SIDE_ROADS_PROP = "persist.eg.side_roads";
+    public static final int SIDE_ROADS_OFF = 0, SIDE_ROADS_LANES = 1, SIDE_ROADS_MAP = 2, SIDE_ROADS_BOTH = 3;
+    private static volatile int sSideRoadsCache = SIDE_ROADS_MAP;
+    private static volatile long sLastSideRoadsCheckTime = Long.MIN_VALUE / 4;
+    /** Where a code-13 frame's SIDE came from. */
+    public static final String SIDE_FROM_LANES = "lanes", SIDE_FROM_FIXED = "fixed", SIDE_FROM_NONE = "none";
 
     // Smooth distance state
     private static volatile float sCurrentPace = -1.0f; // m/s, or -1 if invalid/none
@@ -111,7 +124,7 @@ public final class TurnFormat {
     // mid-countdown can't add or remove the stop-line offset
     private static volatile boolean sKindDecided = false;
 
-    // Active inside-window turn formatting context so smooth ticks update number, bar, and HUD together
+    // Active inside-window turn formatting context so smooth ticks update number, bar, HUD, and lane box together
     private static volatile boolean sSmoothTurnActive = false;
     private static volatile int sSmoothInputScale = 0;
     private static volatile int sSmoothDistErr = 0;
@@ -140,6 +153,8 @@ public final class TurnFormat {
     private static volatile int sOutBar = 0;
     private static volatile int sOutBarErr = 0;
     private static volatile int sOutCombi = 0;
+    /** Where sOutSideStreet came from (SIDE_FROM_*) on a code-13 frame of the car-style format; null otherwise. */
+    private static volatile String sOutSideFrom = null;
 
     // The blue bar the cluster fills from the trap frame (0-100), and the car navigation's latest
     // trap frame, whose other fields (speed limit and the rest) are sent back unchanged with it
@@ -185,6 +200,7 @@ public final class TurnFormat {
     /**
      * The maneuver the display follows, counted: one more for each new maneuver (a new event, side
      * or angle), distance jump and end of guidance, the same points that start the turn afresh.
+     * LaneLogger takes one junction verdict per car junction and maneuver.
      */
     private static volatile int sManeuverGen = 0;
 
@@ -209,6 +225,34 @@ public final class TurnFormat {
     private static volatile boolean sKeepSlight = false;
     /** Those of the phone's latest step (onRawManeuver). */
     private static volatile boolean sRawLanesSlight = false;
+    /**
+     * The step's own lanes for the side roads: the SIDE bits of every way any of the maneuver
+     * shown's lanes' arrows point (laneSideBit; 0: none). The phone's navigation dump (the step: its
+     * maneuver type and its lanes) comes just before the maneuver callback, the distance after it.
+     * A dump's lanes wait (sStepLanesNext, with the dump's maneuver type and time) for the first
+     * maneuver callback the dump's maneuver fits (stepLanesFit: its event and side, within
+     * RAW_FRESH_MS); a callback it doesn't fit leaves them waiting, a later dump replaces them. A
+     * callback that changes the maneuver drops the lanes it had and takes the dump's at once: the
+     * step is new. So does one whose distance came first, jumping up (sDistJump): that confirmed it.
+     * Any other callback is the same step's or the next one alike (the same event, side and angle),
+     * which only its distance tells apart, so the dump's lanes go with that distance
+     * (sStepLanesAccepted): a frame made before it is still the maneuver shown, with its lanes. A
+     * distance takes no lanes of its own, so the outgoing maneuver's distances between the next
+     * step's dump and its callback keep theirs. A distance jumping up with no callback since the
+     * last distance (sStepLanesTaken: none took a dump's lanes) is a step not described yet: the
+     * lanes go until its callback. Two steps alike with a distance rising no more than
+     * DIST_JUMP_METERS stay one maneuver: the second's dump replaces the lanes at its distance, lanes
+     * or none, as every dump comes with a callback. The lane box takes the same dump (LaneLogger's
+     * sLastStepLanes, the latest when the phone's lanes come, after the callback).
+     */
+    private static int sStepLanes = 0;
+    private static int sStepLanesAccepted = 0;
+    private static boolean sStepLanesHasAccepted = false;
+    private static boolean sStepLanesTaken = false;
+    private static int sStepLanesNext = 0;
+    private static int sStepLanesNextType = -1;
+    private static long sStepLanesNextTime = Long.MIN_VALUE / 4;
+    private static boolean sStepLanesWaiting = false;
     /** When the maneuver shown began (a new callback, or a new maneuver's distance rise). */
     private static volatile long sManeuverTime = Long.MIN_VALUE / 4;
 
@@ -338,6 +382,7 @@ public final class TurnFormat {
         sRawExit = -1;
         sRawAngle = -1;
         sRawTime = Long.MIN_VALUE / 4;
+        clearStepLanesLocked();
         sLatchedWindow = 0;
         sInWindow = false;
         sLatchedFreeway = false;
@@ -450,6 +495,24 @@ public final class TurnFormat {
         return sArHudFlagCache;
     }
 
+    /** persist.eg.side_roads (SIDE_ROADS_*), read at most every 2 s like the other switches. */
+    public static int sideRoads() {
+        long n = now();
+        if (n - sLastSideRoadsCheckTime > 2000 || n < sLastSideRoadsCheckTime) {
+            sLastSideRoadsCheckTime = n;
+            sSideRoadsCache = sideRoadsFor(LaneLogger.prop(SIDE_ROADS_PROP));
+        }
+        return sSideRoadsCache;
+    }
+
+    /** The switch's value as GPM reads it: off, lanes or both; anything else (unset too) is map. */
+    public static int sideRoadsFor(String v) {
+        if ("off".equals(v)) return SIDE_ROADS_OFF;
+        if ("lanes".equals(v)) return SIDE_ROADS_LANES;
+        if ("both".equals(v)) return SIDE_ROADS_BOTH;
+        return SIDE_ROADS_MAP;
+    }
+
     /** How long the phone's maneuver from the dump stays with the next callback. */
     public static final long RAW_FRESH_MS = 1500;
 
@@ -492,6 +555,136 @@ public final class TurnFormat {
         if (keep != 0 && sKeep == 0 && now() - sManeuverTime <= RAW_FRESH_MS) {
             sKeep = keep;
             sKeepSlight = lanesSlight;
+        }
+    }
+
+    /**
+     * The step's lanes from the navigation dump (each dump, with lanes or without): the SIDE bits
+     * of every way they point (laneSideBit, all lanes, recommended or not), and the step's maneuver
+     * type (-1 where absent). They wait for the callback of the maneuver they fit (see sStepLanes).
+     */
+    public static synchronized void onStepLanes(int sideBits, int rawType) {
+        sStepLanesNext = sideBits;
+        sStepLanesNextType = rawType;
+        sStepLanesNextTime = now();
+        sStepLanesWaiting = true;
+    }
+
+    /** No step lanes, taken or waiting. */
+    private static void clearStepLanesLocked() {
+        dropStepLanesLocked();
+        sStepLanesNext = 0;
+        sStepLanesNextType = -1;
+        sStepLanesNextTime = Long.MIN_VALUE / 4;
+        sStepLanesWaiting = false;
+    }
+
+    /** The lanes taken and accepted go (those waiting stay). */
+    private static void dropStepLanesLocked() {
+        sStepLanes = 0;
+        sStepLanesAccepted = 0;
+        sStepLanesHasAccepted = false;
+        sStepLanesTaken = false;
+    }
+
+    /**
+     * A maneuver callback (after its change, if any): the lanes waiting go with it when their
+     * dump's maneuver fits it, at once for a new step (changed, or its distance came first: afterJump),
+     * else with its distance (see sStepLanes).
+     */
+    private static void takeStepLanesLocked(int event, int side, boolean changed, boolean afterJump) {
+        if (changed) dropStepLanesLocked();
+        if (!sStepLanesWaiting) return;
+        if (now() - sStepLanesNextTime > RAW_FRESH_MS) {
+            sStepLanesWaiting = false;
+            return;
+        }
+        if (!stepLanesFit(sStepLanesNextType, event, side)) return;
+        sStepLanesWaiting = false;
+        sStepLanesTaken = true;
+        if (changed || afterJump) {
+            sStepLanes = sStepLanesNext;
+            sStepLanesHasAccepted = false;
+        } else {
+            sStepLanesAccepted = sStepLanesNext;
+            sStepLanesHasAccepted = true;
+        }
+    }
+
+    /**
+     * Whether a dump's maneuver type is the callback's maneuver: the bridge's event for it (or a
+     * slight turn, which the bridge's English override makes of others, as rawTypeFor), and its
+     * side where the type has one.
+     */
+    static boolean stepLanesFit(int rawType, int event, int side) {
+        if (rawType < 0 || (bridgeEvent(rawType) != event && event != 3)) return false;
+        int typeSide = rawTypeSide(rawType);
+        return typeSide == 0 || typeSide == side;
+    }
+
+    /**
+     * The side of the phone's maneuver type: 1 left, 2 right (the left and right pairs from
+     * KEEP_LEFT 3 to MERGE_RIGHT 28, odd left, and DESTINATION_LEFT 41, DESTINATION_RIGHT 42); else 0.
+     */
+    static int rawTypeSide(int rawType) {
+        if (rawType >= 3 && rawType <= 28) return rawType % 2 == 1 ? 1 : 2;
+        if (rawType == 41) return 1;
+        if (rawType == 42) return 2;
+        return 0;
+    }
+
+    /**
+     * The SIDE bit for a way a lane's arrow points (the phone's lane shape): straight 0, slight
+     * right 45, right 90, sharp right 135, sharp left 225, left 270, slight left 315 on the turn
+     * view's grid; a U-turn (8, 9), or a shape not known, adds no road.
+     */
+    public static int laneSideBit(int shape) {
+        switch (shape) {
+            case 1: return sideBitForGridAngle(0);
+            case 3: return sideBitForGridAngle(45);
+            case 5: return sideBitForGridAngle(90);
+            case 7: return sideBitForGridAngle(135);
+            case 6: return sideBitForGridAngle(225);
+            case 4: return sideBitForGridAngle(270);
+            case 2: return sideBitForGridAngle(315);
+            default: return 0;
+        }
+    }
+
+    /**
+     * The lanes' picture for a code-13 frame whose arrow points dir: the step's lanes (sStepLanes,
+     * the maneuver shown's) when they give two roads or more and one of them is the arrow's own way
+     * on the 22.5-degree grid (a lane pointing elsewhere would draw a road beside the arrow that the
+     * junction lacks); else 0. The arrow stays the phone's.
+     */
+    private static int lanesSideLocked(float dir) {
+        int lanes = sStepLanes;
+        if (Integer.bitCount(lanes) < 2) return 0;
+        return (lanes & sideBitForGridAngle(Math.round(dir))) != 0 ? lanes : 0;
+    }
+
+    /**
+     * The switch applied to a code-13 frame's SIDE inside the window, over the car's map's
+     * (sOutSideStreet and sOutSideFrom as formatFrame made them, the picture before the switch):
+     * map keeps it; both takes the lanes' picture where there is one; off, and lanes without a
+     * picture, draw no junction from the car's map: the slight turn's fixed picture (event 3 to a
+     * side, as with no junction matched), else none. Only SIDE changes.
+     */
+    private static void applySideRoadsLocked(int event, int side, float dir) {
+        int mode = sideRoads();
+        if (mode == SIDE_ROADS_MAP) return;
+        int lanes = mode == SIDE_ROADS_OFF ? 0 : lanesSideLocked(dir);
+        if (lanes != 0) {
+            sOutSideStreet = lanes;
+            sOutSideFrom = SIDE_FROM_LANES;
+        } else if (mode != SIDE_ROADS_BOTH) {
+            if (event == 3 && (side == 1 || side == 2)) {
+                sOutSideStreet = side == 2 ? SLIGHT_SIDE_STREET_RIGHT : SLIGHT_SIDE_STREET_LEFT;
+                sOutSideFrom = SIDE_FROM_FIXED;
+            } else {
+                sOutSideStreet = 0;
+                sOutSideFrom = SIDE_FROM_NONE;
+            }
         }
     }
 
@@ -595,6 +788,20 @@ public final class TurnFormat {
         return isArHudEnabled();
     }
 
+    /** Cluster SIDE bit for a 22.5-degree grid direction from ROUNDABOUT_EXIT_DIRS (0 if 180). */
+    public static int sideBitForGridAngle(int gridDeg) {
+        int d = roundaboutExitDir(gridDeg);
+        for (int i = 0; i < ROUNDABOUT_EXIT_DIRS.length; i++) {
+            if (ROUNDABOUT_EXIT_DIRS[i] == d) {
+                if (i == 0) return 1;
+                if (i <= 7) return 1 << i;
+                if (i == 8) return 0; // 180 draws nothing
+                return 1 << (i - 1);
+            }
+        }
+        return 0;
+    }
+
     /** The car's distance unit (eg.car.dist_unit). */
     private static void readSettings() {
         long n = now();
@@ -602,6 +809,11 @@ public final class TurnFormat {
         sLastSettingsCheckTime = n;
         String u = LaneLogger.prop("eg.car.dist_unit");
         sCarUnit = u == null ? "" : u;
+    }
+
+    /** GPM's cluster handler (from the first status), or null: LaneLogger sends lanes and the lane box on it. */
+    static Handler clusterHandler() {
+        return sHandler;
     }
 
     /** Imperial distances: the car's own unit when it's known, else Google's (scale 2 mi, 3 ft, 4 yd). */
@@ -917,6 +1129,7 @@ public final class TurnFormat {
             }
 
             // The maneuver Google's raised distance belongs to has now arrived (or was repeated)
+            boolean afterJump = sDistJump;
             sDistJump = false;
 
             boolean isRoundabout = (event == 11 || event == 12 || event == 13);
@@ -967,6 +1180,7 @@ public final class TurnFormat {
                     resetRoundabout();
                 }
             }
+            takeStepLanesLocked(event, side, changed, afterJump);
         } catch (Throwable t) {  
             // Ignore
         }
@@ -998,10 +1212,18 @@ public final class TurnFormat {
                 sManeuverGen++;
                 sManeuverTime = now();
                 sZeroLatched = false;
+                // Only this update's dump and callback describe the step this distance is for
+                if (!sStepLanesTaken) dropStepLanesLocked();
             }
             sMeters = meters;
             sDisplayDist = displayDist;
             sDisplayUnit = displayUnit;
+            if (sStepLanesHasAccepted) {
+                // The lanes its callback took: this distance's step's
+                sStepLanes = sStepLanesAccepted;
+                sStepLanesHasAccepted = false;
+            }
+            sStepLanesTaken = false;
             noteReadingLocked(meters, displayDist, displayUnit);
 
             long n = now();
@@ -1095,7 +1317,7 @@ public final class TurnFormat {
 
     /**
      * Handles 250ms periodic smooth distance tick: integrates distance per tick up to ~2 s
-     * (stopping at 0 speed) and updates number, bar and HUD together outside locks.
+     * (stopping at 0 speed) and updates number, bar, HUD and lane box together outside locks.
      */
     public static void handleSmoothTick() {
         handleSmoothTick(null);
@@ -1150,6 +1372,7 @@ public final class TurnFormat {
                 sendTBT(clusterToSend, sendDispType, sendSideStreet, sendDir,
                         0.0f, sendDistErr, sendCombi, 3, sendBar, sendBarErr);
                 LaneLogger.sendHudDistIfChanged(clusterToSend, 0.0f, 3);
+                LaneLogger.onDistanceChanged(clusterToSend, 0.0f, 3);
             }
         } catch (Throwable t) {
             // Never throw
@@ -1289,6 +1512,7 @@ public final class TurnFormat {
             }
             if (sendExtras) {
                 LaneLogger.sendHudDistIfChanged(clusterToSend, sendDist, sendScale);
+                LaneLogger.onDistanceChanged(clusterToSend, sendDist, sendScale);
             }
         } catch (Throwable t) {
             // Ignore
@@ -1309,6 +1533,8 @@ public final class TurnFormat {
                 sTrapBar = 0;
             } else if (status != 1) {
                 cancelSmooth();
+                // Rerouting: the step's lanes go; the new route's come with its next dump and callback
+                clearStepLanesLocked();
             }
         } catch (Throwable t) {  
             // Ignore
@@ -1345,6 +1571,7 @@ public final class TurnFormat {
                                 sLastType = Integer.MIN_VALUE;
                             }
                             clearTrap(cluster);
+                            LaneLogger.onDistanceChanged(cluster, -1.0f, 0);
                         } catch (Throwable t) {  }
                     }
                 };
@@ -1943,8 +2170,8 @@ public final class TurnFormat {
     }
 
     /**
-     * Single synchronized source for shown {distance, scale} across both formatTBT branches, the smooth tick
-     * and HUD (sendHudDist). Never mutates display state.
+     * Single synchronized source for shown {distance, scale} across both formatTBT branches, the smooth tick,
+     * HUD (sendHudDist) and the lane box. Never mutates display state.
      */
     public static synchronized float[] shownDisplay(float fallbackDistance, int fallbackScale) {
         return shownDisplayLocked(fallbackDistance, fallbackScale);
@@ -1996,6 +2223,7 @@ public final class TurnFormat {
         // Defaults to input values
         sOutDisplayType = displayType;
         sOutSideStreet = sideStreet;
+        sOutSideFrom = null;
         sOutDirection = direction;
         sOutDistance = distance;
         sOutScale = scale;
@@ -2096,7 +2324,7 @@ public final class TurnFormat {
             sOutBarErr = 0;
             sTrapBar = barFor(adj, isArSmoothEnabled(), sBarFreeway, sBarSpanMeters);
 
-            // Number, bar and HUD follow the unified display value (28 m street stop-line offset + 15 km/h 0 ft gate).
+            // Number, bar, HUD and lane box follow the unified display value (28 m street stop-line offset + 15 km/h 0 ft gate).
             float[] shown = shownDisplayLocked(distance, scale);
             sOutDistance = shown[0];
             sOutScale = (int) shown[1];
@@ -2280,6 +2508,7 @@ public final class TurnFormat {
             sOutDisplayType = outType;
             sOutDirection = outDir;
             sOutSideStreet = (outType < 64) ? 0 : 65535;
+            sOutSideFrom = outType == 13 ? SIDE_FROM_NONE : null;
             // A keep drawn straight on turns nowhere: no other road beside it, from any source (a
             // road drawn on its side would read as the turn not taken, or as a turn to make)
             boolean keepStraight = outType == 13 && outDir == 0.0f && keepStraightLocked(event, side);
@@ -2289,10 +2518,15 @@ public final class TurnFormat {
                 // A slight turn (or a keep that bends): the road it leaves drawn going on straight,
                 // the turn's own leg beside it (bits 0 and 2 right, 0 and 13 left; as the car's exit view 17)
                 sOutSideStreet = side == 2 ? SLIGHT_SIDE_STREET_RIGHT : SLIGHT_SIDE_STREET_LEFT;
+                sOutSideFrom = SIDE_FROM_FIXED;
             }
+            // persist.eg.side_roads over the picture above (the car's map's): code 13 only, never a
+            // keep drawn straight on
+            if (outType == 13 && !keepStraight) applySideRoadsLocked(event, side, outDir);
         } catch (Throwable t) {
             sOutDisplayType = displayType;
             sOutSideStreet = sideStreet;
+            sOutSideFrom = null;
             sOutDirection = direction;
             sOutDistance = distance;
             sOutScale = scale;
@@ -2304,7 +2538,7 @@ public final class TurnFormat {
     }
 
     /**
-     * The distance as the turn display shows it, for the HUD, so both show the
+     * The distance as the turn display shows it, for the lane box and the HUD, so all three show the
      * same number in the same unit; GPM's own while the car-style format is off or no distance is known.
      */
     public static float shownDistance(float gpmDistance, int gpmUnit) {
@@ -2338,7 +2572,37 @@ public final class TurnFormat {
         return sWindowStarted;
     }
 
-    // --- The app's distance to the turn as a range ---
+    /** The maneuver's count (see sManeuverGen), read without the lock. */
+    static int maneuverGen() {
+        return sManeuverGen;
+    }
+
+    /**
+     * What the car's junction is judged against, read at once: {Google's metres, the maneuver's
+     * count, the display's metres}. Unlike laneTurn() it's known while the next maneuver's distance
+     * has come before the maneuver (a distance jump starts a new count, so a verdict on it is the
+     * new maneuver's). Null with no distance yet, Google's "straight, 0 m" placeholder after a
+     * reroute, or "Recalculating..." showing.
+     */
+    static synchronized int[] turnMeters() {
+        int event = sCurrentEvent >= 0 && sEffEvent >= 0 ? sEffEvent : sCurrentEvent;
+        if (sCurrentEvent < 0 || sMeters < 0 || sRecalculatingShown || (event == 14 && sMeters == 0)) return null;
+        return new int[]{sMeters, sManeuverGen, displayMetersLocked()};
+    }
+
+    /**
+     * The maneuver the car's lanes are judged against and may be coloured for, read at once:
+     * {event the display follows, side, Google's metres, the maneuver's count (sManeuverGen),
+     * the display's metres, the phone's keep (sKeep: 1 left, 2 right, 0 none)}; null while that
+     * distance isn't the maneuver's (a new maneuver before its distance, the next maneuver's
+     * distance first) or "Recalculating..." shows.
+     */
+    static synchronized int[] laneTurn() {
+        if (sCurrentEvent < 0 || sMeters < 0 || sDistJump || sRecalculatingShown) return null;
+        int event = sEffEvent >= 0 ? sEffEvent : sCurrentEvent;
+        return new int[]{event, sCurrentSide, sMeters, sManeuverGen, displayMetersLocked(), event == 3 ? sKeep : 0};
+    }
+    // --- The app's distance to the turn as a range (LaneLogger.rangeVerdict, for an app without lanes) ---
     //
     // An app may send, as its metres, the distance it displays: a step of 0.1 mi is 161 m. Its value
     // covers a range then, and which one depends on how the app rounds (down, to the nearest, or up).
@@ -2352,13 +2616,15 @@ public final class TurnFormat {
     static final long EDGE_BRACKET_MS = 2500L;
     /** What a step edge's distance may be off by, besides what the car went between the two readings. */
     static final float EDGE_TOL_M = 15.0f;
+    /** And per metre the car's speed carries it on (the speed reads a few per cent off). */
+    static final float EDGE_TOL_PER_M = 0.05f;
     /** Two learned roundings (shares of a step) agree within this. */
     static final float ROUNDING_AGREE = 0.25f;
     /**
      * The rounding the countdown starts from until the app's own is learned, which takes two agreeing
      * step edges that a drive may never give. The roundings learned on recorded drives were mostly
      * 0.84-0.95. An app that rounds to the nearest or up reads long by the difference (at most this
-     * share of a step) until its own is learned.
+     * share of a step) until its own is learned; the range (turnRange) waits for the app's own.
      */
     static final float ROUNDING_START = 0.85f;
 
@@ -2677,7 +2943,45 @@ public final class TurnFormat {
         sReadTravel = travelNow(now);
     }
 
-    /** For tests: the app's learned rounding (learnedRounding), and a fresh start for the travel. */
+    /**
+     * The app's distance to the turn, read at once: {low, high, 1 when it is the app's own exact or
+     * fine reading (low = high = its metres) else 0, the maneuver's count}. A display-step distance X
+     * (step s) is [X - s, X + s], whichever way the app rounds; after a step edge to X, the car's
+     * travel since then narrows it (to a step's width, or to about EDGE_TOL_M once the app's rounding
+     * is learned). Null when turnMeters() is, and while the maneuver's first distance is a
+     * placeholder (0, or the last maneuver's) that hasn't changed yet.
+     */
+    static synchronized float[] turnRange() {
+        int event = sCurrentEvent >= 0 && sEffEvent >= 0 ? sEffEvent : sCurrentEvent;
+        if (sCurrentEvent < 0 || sMeters < 0 || sRecalculatingShown || (event == 14 && sMeters == 0)) return null;
+        if (sFirstGen == sManeuverGen && sFirstPlaceholder && !sFirstMoved) return null;
+        float m = sMeters;
+        if (!coarseReading(sMeters, sDisplayDist, sDisplayUnit)) return new float[]{m, m, 1.0f, sManeuverGen};
+        float x = displayToMeters(sDisplayDist, sDisplayUnit);
+        float step = displayStep(sDisplayDist, sDisplayUnit);
+        float lo = x - step, hi = x + step;
+        if (sEdgeGen == sManeuverGen && sEdgeDisp == sDisplayDist && sEdgeUnit == sDisplayUnit) {
+            double travel = travelNow(now());
+            if (!Double.isNaN(travel) && travelBreak() == sEdgeBreak) {
+                float d = (float) Math.max(0.0, travel - sEdgeTravel);
+                float f = learnedRounding();
+                float fLo = Float.isNaN(f) ? 0.0f : f, fHi = Float.isNaN(f) ? 1.0f : f;
+                float tol = EDGE_TOL_M + EDGE_TOL_PER_M * d;
+                float eLo = x + fLo * step - sEdgeSlack - tol - d, eHi = x + fHi * step + tol - d;
+                if (eLo <= hi && eHi >= lo) {
+                    lo = Math.max(lo, eLo);
+                    hi = Math.min(hi, eHi);
+                }
+            }
+        }
+        return new float[]{lo, hi, 0.0f, sManeuverGen};
+    }
+
+    /** For tests: turnRange, the app's learned rounding (learnedRounding), and a fresh start for the travel. */
+    public static float[] turnRangeForTest() {
+        return turnRange();
+    }
+
     public static float learnedRoundingForTest() {
         return learnedRounding();
     }
@@ -2712,6 +3016,8 @@ public final class TurnFormat {
 
     public static int getTbtDisplayType() { return sOutDisplayType; }
     public static int getTbtSideStreet() { return sOutSideStreet; }
+    /** Where the last frame's SIDE came from (SIDE_FROM_*), on a code-13 frame of the car-style format; else null. */
+    public static String getTbtSideFrom() { return sOutSideFrom; }
     public static float getTbtDirection() { return sOutDirection; }
     public static float getTbtDistance() { return sOutDistance; }
     public static boolean isCarSpeedUnitOkForTest() {
@@ -2755,6 +3061,10 @@ public final class TurnFormat {
         return sKeep;
     }
 
+    public static int[] laneTurnForTest() {
+        return laneTurn();
+    }
+
     public static void setArSmoothFlagForTest(boolean enabled) {
         sArSmoothForTest = enabled;
     }
@@ -2762,6 +3072,7 @@ public final class TurnFormat {
     public static void resetFlagCachesForTest() {
         sLastArHudCheckTime = Long.MIN_VALUE / 4;
         sLastSettingsCheckTime = Long.MIN_VALUE / 4;
+        sLastSideRoadsCheckTime = Long.MIN_VALUE / 4;
         sArSmoothForTest = null;
     }
 

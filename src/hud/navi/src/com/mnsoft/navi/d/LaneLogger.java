@@ -48,12 +48,13 @@ public class LaneLogger {
 
     // Testing hooks
     public static void resetSwitchCachesForTest() {
+        sLastCarLanesCheckTime = Long.MIN_VALUE / 4;
         sLastFeedCheckTime = Long.MIN_VALUE / 4;
     }
 
-    // --- What goes to GPM, each only while the GPM feature that uses it is on: the trap frames
+    // --- What else goes to GPM, each only while the GPM feature that uses it is on: the trap frames
     // for the 3D view's distance bar (ar_hud), the tunnel state for day and night (night_hold). With
-    // them off, nothing goes to GPM and no thread is started for it. Checked at
+    // them off, as with car_lanes off, nothing goes to GPM and no thread is started for it. Checked at
     // most every 2 s.
     private static volatile boolean sBarFeedCache = false;
     private static volatile boolean sNightFeedCache = false;
@@ -175,7 +176,11 @@ public class LaneLogger {
         Intent intent = new Intent("com.evergreen.CAR_LANES");
         intent.setPackage("com.google.android.projection.sink");
         intent.putExtra("kind", item.kind);
-        if ("trap".equals(item.kind) && item.dist != null) {
+        if ("frame".equals(item.kind) && item.frame != null) {
+            intent.putExtra("frame", item.frame);
+        } else if ("dist".equals(item.kind) && item.dist != null) {
+            intent.putExtra("dist", item.dist);
+        } else if ("trap".equals(item.kind) && item.dist != null) {
             intent.putExtra("trap", item.dist);
         } else if ("tunnel".equals(item.kind) && item.dist != null) {
             intent.putExtra("tunnel", item.dist);
@@ -354,8 +359,52 @@ public class LaneLogger {
         }
     }
 
+    // --- The car's lane frames and distance, for GPM's car lanes (persist.eg.car_lanes=1 only) ---
+    private static volatile boolean sCarLanesCache = false;
+    private static volatile long sLastCarLanesCheckTime = Long.MIN_VALUE / 4;
+    private static volatile int sCarLanesOffered = 0;
+
+    /** persist.eg.car_lanes: checked at most every 2 s; off, nothing goes to GPM. */
+    static boolean isCarLanesEnabled() {
+        long now = SystemClock.uptimeMillis();
+        if (now - sLastCarLanesCheckTime > 2000 || now < sLastCarLanesCheckTime) {
+            sLastCarLanesCheckTime = now;
+            sCarLanesCache = switchOn("car_lanes");
+        }
+        return sCarLanesCache;
+    }
+
+    public static int carLanesOfferedForTest() {
+        return sCarLanesOffered;
+    }
+
     /** For tests: whether the thread that sends to GPM was ever started. */
     public static boolean carLanesSenderStartedForTest() {
         return sCarLanesSenderThread != null;
+    }
+
+    public static void sendCarLanesFrame(byte[] frame) {
+        try {
+            if (frame == null || !isCarLanesEnabled()) return;
+            sCarLanesOffered++;
+            byte[] copy = new byte[frame.length];
+            System.arraycopy(frame, 0, copy, 0, frame.length);
+            ensureCarLanesSender();
+            sCarLanesQueue.offer(new CarLanesItem("frame", copy, null, SystemClock.uptimeMillis()));
+        } catch (Throwable t) {
+            // Never throw
+        }
+    }
+
+    public static void sendCarLanesDist(int[] distArray) {
+        try {
+            if (distArray == null || distArray.length < 3 || !isCarLanesEnabled()) return;
+            sCarLanesOffered++;
+            int[] dist = new int[]{distArray[0], distArray[1], distArray[2]};
+            ensureCarLanesSender();
+            sCarLanesQueue.offer(new CarLanesItem("dist", null, dist, SystemClock.uptimeMillis()));
+        } catch (Throwable t) {
+            // Never throw
+        }
     }
 }

@@ -37,6 +37,8 @@ public class TurnFormatTest {
         // A North American unit, as the drives were recorded: GPM's start() gives TurnFormat
         // GPM's exit rule (the car navigation's exit cards)
         TurnFormat.setExitCards(164);
+        // The lane box is behind its switch (aa_lanes); these tests are about it
+        LaneLogger.setLaneBoxForTest(Boolean.TRUE);
         TurnFormat.setSpeedUnitDirForTest(new java.io.File("/proc/evergreen-speed-unit-cannot-write"));
         System.out.println("Running TurnFormatTest...");
 
@@ -706,6 +708,7 @@ public class TurnFormatTest {
         testRoundaboutExitGrid();
         testSlightTurnSideStreets();
         testRepeatsDropped();
+        testSideRoads();
         testStopOrder();
 
         System.out.println("PASS: AR side mapping, distance retention, ramps, forks and smooth distance verified.");
@@ -729,6 +732,10 @@ public class TurnFormatTest {
         int lastHudUnit = -1;
         int lastHudTenths = -1;
         int lastHudDist = -1;
+        int remainCount = 0;
+        int lastRemainDist = -1;
+        int lastRemainUnit = -1;
+        int lastRemainTenths = -1;
 
         @Override
         public void updateTBTInfo(int displayType, int sideStreet, float direction, float distance, int distanceErr, int combiSideStreet, int scale, int barGraphLevel, int barGraphLevelErr) {
@@ -749,6 +756,14 @@ public class TurnFormatTest {
             lastHudUnit = d1;
             lastHudTenths = t1;
             lastHudDist = u1;
+        }
+
+        @Override
+        public void updateRemainDis(int remained_distance, int scale_unit, int under_decimal, int nv_display_TG) {
+            remainCount++;
+            lastRemainDist = remained_distance;
+            lastRemainUnit = scale_unit;
+            lastRemainTenths = under_decimal;
         }
 
         @Override
@@ -1641,18 +1656,22 @@ public class TurnFormatTest {
         // Inside the window a keep goes straight on (it stays on its side, its lanes show which)
         assertEquals("keep right outside the window: the car's bear-right card", 147, cardAt(t, 4, 3, 2, 800, 66));
         assertEquals("keep right: the HUD list keeps GPM's icon", 66, TurnFormat.hudType(66));
+        assertEquals("keep right: the lanes are told it's a keep right", 2, TurnFormat.laneTurnForTest()[5]);
         assertEquals("keep right inside the window: 13", 13, frameAt(t, 300, 66));
         assertEquals("keep right inside the window: straight on", 0.0f, TurnFormat.getTbtDirection());
         assertEquals("keep left outside", 149, cardAt(t, 3, 3, 1, 800, 71));
+        assertEquals("keep left: the lanes are told it's a keep left", 1, TurnFormat.laneTurnForTest()[5]);
         assertEquals("keep left inside the window: 13", 13, frameAt(t, 300, 71));
         assertEquals("keep left inside the window: straight on", 0.0f, TurnFormat.getTbtDirection());
         assertEquals("TURN_SLIGHT_LEFT outside keeps 71", 71, cardAt(t, 5, 3, 1, 800, 71));
+        assertEquals("TURN_SLIGHT_LEFT: not a keep for the lanes", 0, TurnFormat.laneTurnForTest()[5]);
         assertEquals("TURN_SLIGHT_LEFT inside the window: at 315, as before", 315.0f, frameDirAt(t, 300, 71));
         assertEquals("TURN_SLIGHT_RIGHT inside the window: at 45, as before", 45.0f, slightDirAt(t, 6, 2, 66));
         assertEquals("ON_RAMP_SLIGHT_RIGHT inside the window: at 45, as before", 45.0f, slightDirAt(t, 14, 2, 66));
         cardAt(t, 21, 3, 1, 2500, 71);
         assertEquals("OFF_RAMP_SLIGHT_LEFT: not a keep", 0, TurnFormat.keepForTest());
         assertEquals("a slight turn with no dump keeps 66", 66, cardAt(t, -1, 3, 2, 800, 66));
+        assertEquals("a slight turn with no dump: not a keep for the lanes", 0, TurnFormat.laneTurnForTest()[5]);
         assertEquals("a slight turn with no dump inside the window: at 45, as before", 45.0f, frameDirAt(t, 300, 66));
         assertEquals("a keep right with a left side: not a keep, at 315", 315.0f, slightDirAt(t, 4, 1, 71));
 
@@ -2056,6 +2075,15 @@ public class TurnFormatTest {
         // Google turn right in 320 m (inside the 483 m street window), the car's junction in 122 m
         TurnFormat.onNextTurn(4, 2, 90);
         TurnFormat.onNextTurnDistance(320, 1050, 3);
+        byte[] car = new byte[81];
+        car[0] = (byte) 0xf1;
+        car[1] = 2;
+        car[3] = 0x01;
+        car[4] = 0x01;
+        car[19] = 0x01;
+        car[22] = 0x03;
+        LaneLogger.onCarFrameForTest(car);
+        LaneLogger.onCarDistForTest(new int[]{400, 3, 0}); // ~122 m < 320 m
 
         TurnFormat.formatTBT(67, 65535, 90.0f, 1050.0f, 3, 32);
         assertEquals("a car junction 200 m before the turn: the 3D turn at once", 13, TurnFormat.getTbtDisplayType());
@@ -2071,11 +2099,14 @@ public class TurnFormatTest {
         TurnFormat.onNextTurnDistance(315, 1033, 3);
         TurnFormat.formatTBT(67, 65535, 90.0f, 1033.0f, 3, 32);
         assertEquals("a pause at the junction: still 3D", 13, TurnFormat.getTbtDisplayType());
+        LaneLogger.onCarFrameForTest(new byte[]{(byte) 0xf1, 0});
         TurnFormat.onNextTurnDistance(200, 656, 3);
         TurnFormat.formatTBT(67, 65535, 90.0f, 656.0f, 3, 32);
         assertEquals("the junction cleared: still 3D", 13, TurnFormat.getTbtDisplayType());
 
         // A new maneuver with a junction well before it: its display starts at once too
+        LaneLogger.onCarFrameForTest(car);
+        LaneLogger.onCarDistForTest(new int[]{91, 0, 0});
         TurnFormat.onNextTurn(4, 1, 270);
         TurnFormat.onNextTurnDistance(298, 978, 3);
         TurnFormat.formatTBT(67, 65535, 270.0f, 978.0f, 3, 32);
@@ -2121,6 +2152,19 @@ public class TurnFormatTest {
         System.out.println("PASS: the turn display never waits for a car junction.");
     }
 
+    private static byte[] laneFrame(int lanes) {
+        byte[] car = new byte[81];
+        car[0] = (byte) 0xf1;
+        car[1] = (byte) lanes;
+        for (int k = 0; k < lanes; k++) {
+            car[3 + k] = 0x01;
+            car[19 + 3 * k] = 0x01;
+        }
+        return car;
+    }
+
+    private static final byte[] NO_LANES = {(byte) 0xf1, 0};
+
     /**
      * A turn's display starts as soon as it is inside its window, whatever car junction is ahead,
      * and stays; a new maneuver, a distance jump, leaving the window and the end of guidance start
@@ -2143,6 +2187,8 @@ public class TurnFormatTest {
 
         // A right turn in 320 m with the car's junction in 122 m: the 3D turn at once
         TurnFormat.onNextTurn(4, 2, -1);
+        LaneLogger.onCarFrameForTest(laneFrame(2));
+        LaneLogger.onCarDistForTest(new int[]{400, 3, 0});
         sendFrame(c, 67, 90.0f, 600);
         assertEquals("outside the window: the flat card", 67, c.lastDisplayType);
         assertTrue("outside: not started", !TurnFormat.windowStarted());
@@ -2151,6 +2197,9 @@ public class TurnFormatTest {
         assertTrue("started", TurnFormat.windowStarted());
 
         // Another car junction now, well before the turn: the 3D turn stays, with its bar and its distance
+        LaneLogger.onCarFrameForTest(NO_LANES);
+        LaneLogger.onCarFrameForTest(laneFrame(3));
+        LaneLogger.onCarDistForTest(new int[]{150, 3, 0});
         for (int m = 240; m >= 160; m -= 20) {
             sendFrame(c, 67, 90.0f, m);
             assertEquals("a car junction after the start (" + m + " m): still 3D", 13, c.lastDisplayType);
@@ -2193,9 +2242,15 @@ public class TurnFormatTest {
         // A fork with the car 15 m or 40 m from a junction: 3D at once either way
         t += 2000; TurnFormat.setMockNowForTest(t); LaneLogger.setMockNowForTest(t);
         TurnFormat.onNextTurn(9, 1, -1);
+        LaneLogger.onCarFrameForTest(NO_LANES);
+        LaneLogger.onCarFrameForTest(laneFrame(3));
+        LaneLogger.onCarDistForTest(new int[]{50, 3, 0}); // 15 m
         sendFrame(c, 174, 0.0f, 480);
         assertEquals("a fork 480 m on, the car 15 m from a junction: the 3D fork at once", 25, c.lastDisplayType);
         TurnFormat.onNextTurn(9, 2, -1);
+        LaneLogger.onCarFrameForTest(NO_LANES);
+        LaneLogger.onCarFrameForTest(laneFrame(3));
+        LaneLogger.onCarDistForTest(new int[]{130, 3, 0}); // 40 m
         sendFrame(c, 173, 0.0f, 480);
         assertEquals("the car 40 m from a junction 440 m before the fork: the 3D fork at once", 25, c.lastDisplayType);
 
@@ -2504,6 +2559,7 @@ public class TurnFormatTest {
         assertEquals("keep right inside: 13", 13, c.lastDisplayType);
         assertEquals("keep right inside: straight on", 0.0f, c.lastDirection);
         assertEquals("keep right inside: no other road", 0, c.lastSideStreet);
+        assertEquals("keep right inside: none", "none", TurnFormat.getTbtSideFrom());
         // ... and the keep left (KEEP_LEFT, 3)
         t += 3000; TurnFormat.setMockNowForTest(t);
         TurnFormat.onRawManeuver(3, -1, -1);
@@ -2764,6 +2820,13 @@ public class TurnFormatTest {
         @Override public void removeCallbacks(Runnable r) { q.remove(r); }
     }
 
+    /** The app's lanes (one straight lane), as GPM's sendLanes hands them over, so the lane box has lanes to show. */
+    private static void appLanes() {
+        byte[] stock = new byte[81];
+        stock[0] = (byte) 0xf1;
+        LaneLogger.buildLaneFrame("0101010000", stock);
+    }
+
     private static void testSmoothDistance() throws Exception {
         System.out.println("Testing smooth bar, stepped number (EVERGREEN-AR-SMOOTH)...");
 
@@ -2784,6 +2847,8 @@ public class TurnFormatTest {
         TurnFormat.onVehicleSpeed(36, true); // unvalidated car speed before any Google pace
         TurnFormat.onNextTurnDistance(400, 400, 0);
         TurnFormat.formatTBT(67, 65535, 90.0f, 400.0f, 0, 80);
+        appLanes();
+        LaneLogger.onLanesDispatched(cluster, true, 400.0f, 0);
         assertTrue("First distance report has no pace", TurnFormat.getCurrentPace() < 0);
         assertTrue("Unvalidated car speed is not yet trusted", !TurnFormat.isCarSpeedUnitOkForTest());
         assertEquals("First report with unvalidated car speed schedules no tick", 0, handler.postCount);
@@ -2818,9 +2883,11 @@ public class TurnFormatTest {
         TurnFormat.onVehicleSpeed(108, true);
         TurnFormat.onNextTurnDistance(370, 370, 0);
         TurnFormat.formatTBT(70, 65535, 270.0f, 370.0f, 0, 80);
+        LaneLogger.onDistanceChanged(cluster, 370.0f, 0);
         LaneLogger.logClusterTbtSubInfo2C(0, 0, 350, 0, 0, 0, 0, 0, 0);
         cluster.updateCount = 0;
         cluster.hudCount = 0;
+        cluster.remainCount = 0;
         assertEquals("Delay is 250ms", 250L, handler.lastDelay);
         assertEquals("Post count is 1", 1, handler.postCount);
 
@@ -2833,6 +2900,7 @@ public class TurnFormatTest {
         assertEquals("Tick 1 estimate", 363, TurnFormat.getLastSentEstimatedMeters());
         assertEquals("Tick 1 unchanged 350 m sends no turn frame", 0, cluster.updateCount);
         assertEquals("Tick 1 unchanged 350 m sends no HUD dist", 0, cluster.hudCount);
+        assertEquals("Tick 1 unchanged 350 m sends no lane remain", 0, cluster.remainCount);
         assertEquals("Tick 1 bar (335 of 342 m: round(97.95) = 98)", 98, cluster.lastTrapBar);
         assertEquals("Next delay is 250ms", 250L, handler.lastDelay);
 
@@ -2851,8 +2919,10 @@ public class TurnFormatTest {
         assertEquals("Tick 3 bar", 94, cluster.lastTrapBar);
         assertEquals("Tick 3 turn distance steps to 300 m", 300.0f, cluster.lastDistance);
         assertEquals("Tick 3 HUD distance steps to 300 m", 300, cluster.lastHudDist);
+        assertEquals("Tick 3 lane box steps to 300 m", 300, cluster.lastRemainDist);
         assertEquals("Tick 3 sent turn frame once", 1, cluster.updateCount);
         assertEquals("Tick 3 sent HUD once on change", 1, cluster.hudCount);
+        assertEquals("Tick 3 sent lane box once on change", 1, cluster.remainCount);
 
         // Tick 4 (t = +1000ms): est = 340m -> adj = 312m
         TurnFormat.setMockNowForTest(t0 + 1000L);
@@ -2946,6 +3016,8 @@ public class TurnFormatTest {
         TurnFormat.onVehicleSpeed(36, true); // 36 km/h = 10.0 m/s
         TurnFormat.onNextTurnDistance(100, 328, 3);
         TurnFormat.formatTBT(70, 65535, 270.0f, 328.0f, 3, 20);
+        appLanes();
+        LaneLogger.onLanesDispatched(cluster, true, 328.0f, 3);
         assertTrue("First report with validated car speed schedules tick immediately", handler.lastRunnable != null);
         // 100 - 28 = 72 m = 236 ft -> 250 ft
         assertEquals("Start imperial distance 250 ft", 250.0f, TurnFormat.getTbtDistance());
@@ -2957,6 +3029,7 @@ public class TurnFormatTest {
         assertEquals("750 ms at 10 m/s -> 93 m", 93, TurnFormat.getLastSentEstimatedMeters());
         assertEquals("Imperial turn steps to 200 ft", 200.0f, cluster.lastDistance);
         assertEquals("Imperial HUD steps to 200 ft", 200, cluster.lastHudDist);
+        assertEquals("Imperial lane box steps to 200 ft", 200, cluster.lastRemainDist);
         // Car stops: speed 0 freezes countdown and stops rescheduling
         TurnFormat.setMockNowForTest(bBase + 800L);
         TurnFormat.onVehicleSpeed(0, true);
@@ -2977,8 +3050,11 @@ public class TurnFormatTest {
         TurnFormat.sendTBT(cluster, TurnFormat.getTbtDisplayType(), TurnFormat.getTbtSideStreet(), TurnFormat.getTbtDirection(),
                 TurnFormat.getTbtDistance(), 0, 0, TurnFormat.getTbtScale(), TurnFormat.getTbtBar(), TurnFormat.getTbtBarErr());
         LaneLogger.sendHudDistIfChanged(cluster, TurnFormat.getTbtDistance(), TurnFormat.getTbtScale());
+        appLanes();
+        LaneLogger.onLanesDispatched(cluster, true, 85.0f, 3);
         assertEquals("Holding 10 ft on cluster before stop", 10.0f, cluster.lastDistance);
         assertEquals("Holding 10 ft on HUD before stop", 10, cluster.lastHudDist);
+        assertEquals("Holding 10 ft on lane box before stop", 10, cluster.lastRemainDist);
         assertTrue("Smooth tick scheduled while holding 10 ft at 36 km/h", handler.lastRunnable != null);
         TurnFormat.setMockNowForTest(bBase + 2200L);
         TurnFormat.onVehicleSpeed(0, true);
@@ -2986,6 +3062,7 @@ public class TurnFormatTest {
         handler.advanceAndRun(250);
         assertEquals("Zero speed releases 10 ft -> 0 ft on cluster", 0.0f, cluster.lastDistance);
         assertEquals("Zero speed releases 10 ft -> 0 ft on HUD", 0, cluster.lastHudDist);
+        assertEquals("Zero speed releases 10 ft -> 0 ft on lane box", 0, cluster.lastRemainDist);
         assertTrue("Zero speed stops rescheduling after 0 ft release", handler.lastRunnable == null);
         // After stop-line release, re-accelerating >= 15 km/h on the same maneuver must stay latched at 0 ft
         TurnFormat.setMockNowForTest(bBase + 2500L);
@@ -3003,12 +3080,15 @@ public class TurnFormatTest {
         TurnFormat.sendTBT(cluster, TurnFormat.getTbtDisplayType(), TurnFormat.getTbtSideStreet(), TurnFormat.getTbtDirection(),
                 TurnFormat.getTbtDistance(), 0, 0, TurnFormat.getTbtScale(), TurnFormat.getTbtBar(), TurnFormat.getTbtBarErr());
         LaneLogger.sendHudDistIfChanged(cluster, TurnFormat.getTbtDistance(), TurnFormat.getTbtScale());
+        appLanes();
+        LaneLogger.onLanesDispatched(cluster, true, 85.0f, 3);
         assertEquals("Holding 10 ft before delayed stop", 10.0f, cluster.lastDistance);
         TurnFormat.setMockNowForTest(bBase + 5600L); // > 2 s after report; tick chain would be expired
         handler.lastRunnable = null;
         TurnFormat.onVehicleSpeed(0, true);
         assertEquals("Delayed stop triggers 10 ft -> 0 ft release on cluster", 0.0f, cluster.lastDistance);
         assertEquals("Delayed stop triggers 10 ft -> 0 ft release on HUD", 0, cluster.lastHudDist);
+        assertEquals("Delayed stop triggers 10 ft -> 0 ft release on lane box", 0, cluster.lastRemainDist);
         TurnFormat.onVehicleSpeed(22, true);
         TurnFormat.formatTBT(68, 65535, 135.0f, 85.0f, 3, 10);
         assertEquals("Delayed stop release latches 0 ft on re-acceleration", 0.0f, TurnFormat.getTbtDistance());
@@ -3444,5 +3524,492 @@ public class TurnFormatTest {
         TurnFormat.setArSmoothFlagForTest(false);
         TurnFormat.cancelSmooth();
         System.out.println("PASS: Smooth Distance (EVERGREEN-AR-SMOOTH) test suite passed.");
+    }
+
+    // --- persist.eg.side_roads: the 3D turn's other roads from the car's map, the step's lanes, both, or neither ---
+
+    /** The phone's maneuver types (the Car App Library's Maneuver.TYPE_*) the tests' dumps carry. */
+    static final int SLIGHT_LEFT = 5, SLIGHT_RIGHT = 6, TURN_LEFT = 7, TURN_RIGHT = 8, U_TURN_LEFT = 11,
+            ON_RAMP_RIGHT = 16;
+
+    /**
+     * The phone's navigation dump ("S <len> <hex>") of a step (with an empty road) of the maneuver
+     * type given (-1: none) whose lanes point the given ways (the phone's shapes, per lane); none:
+     * a step without lanes.
+     */
+    static String laneDump(int type, int[]... lanes) {
+        StringBuilder step = new StringBuilder(type < 0 ? "" : String.format("0a0208%02x", type)).append("1200");
+        for (int[] lane : lanes) {
+            StringBuilder l = new StringBuilder();
+            for (int shape : lane) l.append("0a04").append(String.format("08%02x", shape)).append("1000");
+            step.append("1a").append(String.format("%02x", l.length() / 2)).append(l);
+        }
+        String body = "0a" + String.format("%02x", step.length() / 2) + step;
+        return "S " + (body.length() / 2) + " " + body;
+    }
+
+    /** persist.eg.side_roads (null: unset), read at once. */
+    private static void sideRoads(String v) {
+        android.os.SystemProperties.setForTest(TurnFormat.SIDE_ROADS_PROP, v);
+        TurnFormat.resetFlagCachesForTest();
+        TurnFormat.setArHudFlagForTest(true);
+    }
+
+    /** One update's distance and GPM's frame for the maneuver shown (type at dir): the frame's SIDE. */
+    private static int sideAt(int gpmType, float dir, int meters) {
+        TurnFormat.onNextTurnDistance(meters, meters, 0);
+        TurnFormat.formatTBT(gpmType, 65535, dir, meters, 0, 0, 0, 32);
+        return TurnFormat.getTbtSideStreet();
+    }
+
+    /**
+     * Each choice of the switch: map (also unset or another value) is the picture as before it;
+     * off draws no junction from the car's map and keeps the slight turn's fixed picture; lanes
+     * draws a road for every way the step's lanes point (straight 0, slight 45, turn 90, sharp 135
+     * each side, no U-turn), with two roads or more and the arrow's own way among them, else what
+     * off draws; both takes the lanes' picture where there is one, else the map's. The lanes must
+     * be the step's own.
+     */
+    private static void testSideRoads() throws Exception {
+        System.out.println("Testing the side roads switch...");
+        // The step's lanes reach the turn view whatever the lane box's switches
+        LaneLogger.setLaneBoxForTest(Boolean.FALSE);
+        android.os.SystemProperties.clearForTest();
+        long t = 15000000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.resetTrapForTest();
+        TurnFormat.setArHudFlagForTest(true);
+        TurnFormat.onStatus(0);
+        TurnFormat.onStatus(1);
+        TurnFormat.onVehicleSpeed(100, true);
+
+        // The switch's values: anything but off, lanes and both is map
+        assertEquals("unset: map", TurnFormat.SIDE_ROADS_MAP, TurnFormat.sideRoadsFor(""));
+        assertEquals("off", TurnFormat.SIDE_ROADS_OFF, TurnFormat.sideRoadsFor("off"));
+        assertEquals("lanes", TurnFormat.SIDE_ROADS_LANES, TurnFormat.sideRoadsFor("lanes"));
+        assertEquals("map", TurnFormat.SIDE_ROADS_MAP, TurnFormat.sideRoadsFor("map"));
+        assertEquals("both", TurnFormat.SIDE_ROADS_BOTH, TurnFormat.sideRoadsFor("both"));
+        for (String other : new String[]{"1", "0", "Both", "LANES", "on", "lanes,map"}) {
+            assertEquals("'" + other + "': map", TurnFormat.SIDE_ROADS_MAP, TurnFormat.sideRoadsFor(other));
+        }
+
+        // The lanes' ways on the turn view's grid
+        assertEquals("straight", 1, TurnFormat.laneSideBit(1));
+        assertEquals("slight right 45", 4, TurnFormat.laneSideBit(3));
+        assertEquals("right 90", 16, TurnFormat.laneSideBit(5));
+        assertEquals("sharp right 135", 64, TurnFormat.laneSideBit(7));
+        assertEquals("sharp left 225", 512, TurnFormat.laneSideBit(6));
+        assertEquals("left 270 (bit 11)", 2048, TurnFormat.laneSideBit(4));
+        assertEquals("slight left 315", 8192, TurnFormat.laneSideBit(2));
+        assertEquals("U-turn left: no road", 0, TurnFormat.laneSideBit(8));
+        assertEquals("U-turn right: no road", 0, TurnFormat.laneSideBit(9));
+        assertEquals("unknown shape: no road", 0, TurnFormat.laneSideBit(0));
+
+        // 1. A right turn at a crossroads, its lanes straight and right (17)
+        String[] modes = {null, "map", "off", "lanes", "both", "Both", "1"};
+        int[] want = {0, 0, 0, 17, 17, 0, 0};
+        String[] from = {"none", "none", "none", "lanes", "lanes", "none", "none"};
+        for (int k = 0; k < modes.length; k++) {
+            sideRoads(modes[k]);
+            t += 2000L;
+            TurnFormat.setMockNowForTest(t);
+            LaneLogger.onNavDump(laneDump(TURN_RIGHT, new int[]{1}, new int[]{1, 5}));
+            TurnFormat.onNextTurn(4, k % 2 == 0 ? 2 : 1, -1);
+            TurnFormat.onNextTurn(4, 2, -1);
+            TurnFormat.onNextTurnDistance(134, 450, 3);
+            TurnFormat.formatTBT(67, 0, 0.0f, 450.0f, 3, 0);
+            String m = "crossroads, side_roads=" + modes[k];
+            assertEquals(m + ": 13", 13, TurnFormat.getTbtDisplayType());
+            assertEquals(m + ": at 90", 90.0f, TurnFormat.getTbtDirection());
+            assertEquals(m + ": SIDE", want[k], TurnFormat.getTbtSideStreet());
+            assertEquals(m + ": from", from[k], TurnFormat.getTbtSideFrom());
+        }
+
+        // The same turn, lanes left, straight and right: both draws the lanes' cross
+        sideRoads("both");
+        t += 2000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(TURN_RIGHT, new int[]{4}, new int[]{1}, new int[]{1, 5}));
+        TurnFormat.onNextTurn(4, 1, -1);
+        TurnFormat.onNextTurn(4, 2, -1);
+        TurnFormat.onNextTurnDistance(134, 450, 3);
+        TurnFormat.formatTBT(67, 0, 0.0f, 450.0f, 3, 0);
+        assertEquals("lanes left, straight, right: the cross 2065", 2065, TurnFormat.getTbtSideStreet());
+        assertEquals("... from the lanes", "lanes", TurnFormat.getTbtSideFrom());
+        // A step without lanes: both is the picture as before the switch, lanes and off draw none
+        String[] noLanes = {"both", "lanes", "off", "map"};
+        int[] noLanesWant = {0, 0, 0, 0};
+        for (int k = 0; k < noLanes.length; k++) {
+            sideRoads(noLanes[k]);
+            t += 2000L;
+            TurnFormat.setMockNowForTest(t);
+            LaneLogger.onNavDump(laneDump(TURN_RIGHT));
+            TurnFormat.onNextTurn(4, 1, -1);
+            TurnFormat.onNextTurn(4, 2, -1);
+            TurnFormat.onNextTurnDistance(134, 450, 3);
+            TurnFormat.formatTBT(67, 0, 0.0f, 450.0f, 3, 0);
+            assertEquals("no lanes, side_roads=" + noLanes[k], noLanesWant[k], TurnFormat.getTbtSideStreet());
+        }
+
+        // The phone's keep left at that crossroads, its lanes slight left and straight, straight:
+        // straight on with no other road whatever the switch (the lanes' 8193
+        // and the slight turn's fixed 8193 would each draw a road it doesn't take)
+        String[] keepModes = {null, "map", "off", "lanes", "both"};
+        for (int k = 0; k < keepModes.length; k++) {
+            sideRoads(keepModes[k]);
+            t += 2000L;
+            TurnFormat.setMockNowForTest(t);
+            LaneLogger.onNavDump(laneDump(3, new int[]{2, 1}, new int[]{1}));
+            TurnFormat.onRawManeuver(3, -1, -1);
+            TurnFormat.onNextTurn(4, 2, -1);
+            TurnFormat.onNextTurn(3, 1, -1);
+            TurnFormat.onNextTurnDistance(134, 450, 3);
+            TurnFormat.formatTBT(71, 0, 315.0f, 450.0f, 3, 0);
+            String m = "keep left, side_roads=" + keepModes[k];
+            assertEquals(m + ": 13", 13, TurnFormat.getTbtDisplayType());
+            assertEquals(m + ": straight on", 0.0f, TurnFormat.getTbtDirection());
+            assertEquals(m + ": no other road", 0, TurnFormat.getTbtSideStreet());
+            assertEquals(m + ": from", "none", TurnFormat.getTbtSideFrom());
+        }
+        // A slight left there (not a keep) still gets its roads: the slight turn's fixed picture under map
+        sideRoads("map");
+        t += 2000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(SLIGHT_LEFT, new int[]{2, 1}, new int[]{1}));
+        TurnFormat.onRawManeuver(5, -1, -1);
+        TurnFormat.onNextTurn(4, 2, -1);
+        TurnFormat.onNextTurn(3, 1, -1);
+        TurnFormat.onNextTurnDistance(134, 450, 3);
+        TurnFormat.formatTBT(71, 0, 315.0f, 450.0f, 3, 0);
+        assertEquals("slight left at the crossroads: at 315", 315.0f, TurnFormat.getTbtDirection());
+        assertEquals("slight left at the crossroads: the fixed 8193", 8193, TurnFormat.getTbtSideStreet());
+        TurnFormat.onRawManeuver(-1, -1, -1);
+
+        // 2. Without the car's map: pictures from the lanes' ways, and the slight turn's fixed one
+        sideRoads("lanes");
+        int[][][] steps = {
+            {{4}, {1}, {5}},        // right turn, lanes left, straight, right
+            {{4}, {5}},             // right turn, a T
+            {{7}, {5}},             // right turn, sharp right and right
+            {{6, 4}, {1}},          // left turn, sharp left and left, straight
+            {{1}, {1, 3}},          // slight right, straight and slight right
+            {{2}, {1}},             // slight left, slight left and straight
+        };
+        int[][] turn = {{4, 2, 67}, {4, 2, 67}, {4, 2, 67}, {4, 1, 70}, {3, 2, 66}, {3, 1, 71}};
+        int[] stepType = {TURN_RIGHT, TURN_RIGHT, TURN_RIGHT, TURN_LEFT, SLIGHT_RIGHT, SLIGHT_LEFT};
+        float[] dir = {90.0f, 90.0f, 90.0f, 270.0f, 45.0f, 315.0f};
+        int[] pic = {2065, 2064, 80, 2561, 5, 8193};
+        for (int k = 0; k < steps.length; k++) {
+            t += 3000L;
+            TurnFormat.setMockNowForTest(t);
+            LaneLogger.onNavDump(laneDump(stepType[k], steps[k]));
+            TurnFormat.onNextTurn(turn[k][0], turn[k][1], k);
+            assertEquals("lanes " + k + ": SIDE", pic[k], sideAt(turn[k][2], dir[k], 300));
+            assertEquals("lanes " + k + ": from the lanes", "lanes", TurnFormat.getTbtSideFrom());
+            assertEquals("lanes " + k + ": the phone's arrow", dir[k], TurnFormat.getTbtDirection());
+        }
+        // The fixed slight-turn picture without the switch is the same as straight + slight right
+        sideRoads(null);
+        t += 3000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(SLIGHT_RIGHT, new int[]{1}, new int[]{1, 3}));
+        TurnFormat.onNextTurn(3, 2, 10);
+        assertEquals("unset, slight right: the fixed 5", 5, sideAt(66, 45.0f, 300));
+        assertEquals("... fixed", "fixed", TurnFormat.getTbtSideFrom());
+
+        // 3. The arrow's own way must be among the lanes' ways
+        sideRoads("lanes");
+        // An on-ramp drawn at 45, its lanes right and straight: no lanes picture, and none to fall back to
+        t += 3000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(ON_RAMP_RIGHT, new int[]{1}, new int[]{5}));
+        TurnFormat.onRawManeuver(16, -1, -1);
+        TurnFormat.onNextTurn(7, 2, -1);
+        assertEquals("on-ramp at 45, lanes at 90 and 0: no lanes picture", 0, sideAt(173, 30.0f, 300));
+        assertEquals("... at 45", 45.0f, TurnFormat.getTbtDirection());
+        assertEquals("... none", "none", TurnFormat.getTbtSideFrom());
+        sideRoads("both");
+        assertEquals("both, the same on-ramp: as without the switch (no map: 0)", 0, sideAt(173, 30.0f, 299));
+        // ... its lanes straight and slight right: the picture
+        sideRoads("lanes");
+        t += 3000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(ON_RAMP_RIGHT, new int[]{1}, new int[]{3}));
+        TurnFormat.onRawManeuver(-1, -1, -1);
+        TurnFormat.onNextTurn(7, 2, 1);
+        assertEquals("on-ramp at 45, lanes at 45 and 0: 5", 5, sideAt(173, 30.0f, 300));
+        assertEquals("... lanes", "lanes", TurnFormat.getTbtSideFrom());
+        // A right turn whose lanes point straight and slight right: no picture (the arrow stays at 90)
+        t += 3000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(TURN_RIGHT, new int[]{1}, new int[]{3}));
+        TurnFormat.onNextTurn(4, 2, -1);
+        assertEquals("right turn, lanes at 0 and 45: no lanes picture", 0, sideAt(67, 90.0f, 300));
+        assertEquals("... the arrow stays the phone's", 90.0f, TurnFormat.getTbtDirection());
+        // A slight right whose lanes point straight and right: no picture, the fixed one instead
+        t += 3000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(SLIGHT_RIGHT, new int[]{1}, new int[]{5}));
+        TurnFormat.onNextTurn(3, 2, -1);
+        assertEquals("slight right, lanes at 0 and 90: the fixed 5", 5, sideAt(66, 45.0f, 300));
+        assertEquals("... fixed", "fixed", TurnFormat.getTbtSideFrom());
+
+        // 4. U-turn arrows add no road; one road is no picture
+        t += 3000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(TURN_LEFT, new int[]{8, 4}, new int[]{1}));
+        TurnFormat.onNextTurn(4, 1, -1);
+        assertEquals("left turn, lanes U-turn and left, straight: 2049", 2049, sideAt(70, 270.0f, 300));
+        t += 3000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(TURN_LEFT, new int[]{8}, new int[]{4}));
+        TurnFormat.onNextTurn(4, 1, 1);
+        assertEquals("left turn, lanes U-turn, left: one road, no picture", 0, sideAt(70, 270.0f, 300));
+        t += 3000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(TURN_RIGHT, new int[]{5}, new int[]{5}));
+        TurnFormat.onNextTurn(4, 2, -1);
+        assertEquals("right turn, two lanes both right: one road, no picture", 0, sideAt(67, 90.0f, 300));
+        assertEquals("... none", "none", TurnFormat.getTbtSideFrom());
+
+        // 5. The step's own lanes. A right turn with lanes straight and right
+        t += 3000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(TURN_RIGHT, new int[]{1}, new int[]{1, 5}));
+        TurnFormat.onNextTurn(4, 2, 2);
+        assertEquals("the right turn's lanes: 17", 17, sideAt(67, 90.0f, 300));
+        // The next step's dump (a left turn, no lanes) comes before its callback: a frame made in
+        // between is the right turn's, with its lanes
+        t += 1000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(TURN_LEFT));
+        TurnFormat.formatTBT(67, 65535, 90.0f, 20, 0, 0, 0, 32);
+        assertEquals("a frame before the next callback: still the right turn's 17", 17, TurnFormat.getTbtSideStreet());
+        TurnFormat.onNextTurn(4, 1, -1);
+        assertEquals("the left turn, no lanes: none (never the last step's)", 0, sideAt(70, 270.0f, 400));
+        // The next left turn's dump (left and straight) and callback, the same as the last one's:
+        // only its distance jumping up starts it, and its lanes go with it
+        t += 1000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onNextTurnDistance(15, 15, 0);
+        t += 1000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(TURN_LEFT, new int[]{4}, new int[]{1}));
+        TurnFormat.onNextTurn(4, 1, -1);
+        TurnFormat.onNextTurnDistance(600, 600, 0);
+        assertEquals("the distance jumps first: the frame is held", "distance-first",
+                formatHeld(70, 270.0f, 600));
+        t += 1000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(TURN_LEFT, new int[]{4}, new int[]{1}));
+        TurnFormat.onNextTurn(4, 1, -1);
+        assertEquals("the second left turn: its own lanes, 2049", 2049, sideAt(70, 270.0f, 300));
+        // A new maneuver with no dump before it (a left turn again, its lanes would fit): none, not
+        // the last step's lanes, at its first distance or after
+        t += 3000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onNextTurn(4, 1, 5);
+        assertEquals("a left turn without a dump: none", 0, sideAt(70, 270.0f, 300));
+        assertEquals("... nor at its next distance", 0, sideAt(70, 270.0f, 280));
+        // A right turn with lanes (and its next dump, for its next distance), a left turn and then a
+        // right turn like the first, neither with a dump: none on the third (a change drops the
+        // lanes, taken or for a distance, so they never come back with a maneuver alike)
+        t += 3000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(TURN_RIGHT, new int[]{4}, new int[]{1}, new int[]{5}));
+        TurnFormat.onNextTurn(4, 2, 13);
+        assertEquals("a right turn: 2065", 2065, sideAt(67, 90.0f, 300));
+        t += 3000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(TURN_RIGHT, new int[]{1}, new int[]{1, 5}));
+        TurnFormat.onNextTurn(4, 2, 13);
+        TurnFormat.onNextTurn(4, 1, 13);
+        TurnFormat.onNextTurn(4, 2, 13);
+        assertEquals("a right turn like it after a left turn, no dumps: none", 0, sideAt(67, 90.0f, 290));
+        // A dump that came after its callback waits for the next callback (the next update's): the
+        // distance and frame before it have none
+        t += 1000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onNextTurn(4, 2, 6);
+        LaneLogger.onNavDump(laneDump(TURN_RIGHT, new int[]{4}, new int[]{1}, new int[]{5}));
+        assertEquals("a dump after the callback: none at its distance", 0, sideAt(67, 90.0f, 300));
+        TurnFormat.onNextTurn(4, 2, 6);
+        assertEquals("... its lanes from the next callback, 2065", 2065, sideAt(67, 90.0f, 290));
+        // A dump just before guidance ends is gone with it; one after the end goes with the new route's first step
+        t += 3000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(TURN_RIGHT, new int[]{4}, new int[]{1}, new int[]{5}));
+        TurnFormat.onStatus(2);
+        TurnFormat.onStatus(1);
+        TurnFormat.onNextTurn(4, 2, -1);
+        assertEquals("a dump before the end of guidance: none for the new route", 0, sideAt(67, 90.0f, 300));
+        t += 3000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onStatus(2);
+        LaneLogger.onNavDump(laneDump(TURN_RIGHT, new int[]{4}, new int[]{1}, new int[]{5}));
+        TurnFormat.onStatus(1);
+        TurnFormat.onNextTurn(4, 2, -1);
+        assertEquals("a dump before the new route's status: its first step's, 2065", 2065, sideAt(67, 90.0f, 300));
+
+        // 5b. The lanes go with the maneuver their dump describes, whatever comes between the dump
+        // and its callback. A right turn, its lanes straight and right, at 20 m
+        sideRoads("lanes");
+        t += 3000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(TURN_RIGHT, new int[]{1}, new int[]{1, 5}));
+        TurnFormat.onNextTurn(4, 2, 7);
+        assertEquals("the right turn: 17", 17, sideAt(67, 90.0f, 20));
+        // The next step's dump (a left turn, lanes left and straight), then its distance (up: a
+        // jump) before its callback: held; then its callback, a new maneuver, with those lanes
+        t += 1000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(TURN_LEFT, new int[]{4}, new int[]{1}));
+        TurnFormat.onNextTurnDistance(600, 600, 0);
+        assertEquals("the next step's distance first: held", "distance-first", formatHeld(67, 90.0f, 600));
+        TurnFormat.onNextTurn(4, 1, -1);
+        assertEquals("then its callback: the left turn's own lanes, 2049", 2049, sideAt(70, 270.0f, 450));
+        // The next step's dump (a right turn, lanes left and straight, right), then the left turn's
+        // own distance (down) and frame before that step's callback: still the left turn's lanes;
+        // then the callback, a new maneuver, with the right turn's
+        t += 1000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(TURN_RIGHT, new int[]{4, 1}, new int[]{5}));
+        assertEquals("the left turn's distance after the next step's dump: its own 2049", 2049, sideAt(70, 270.0f, 400));
+        TurnFormat.onNextTurn(4, 2, -1);
+        assertEquals("the right turn's callback: its own lanes, 2065", 2065, sideAt(67, 90.0f, 380));
+        // Two right turns alike: the second's dump and callback, then its distance jumping up. A
+        // frame made at the callback is still the first's, with its lanes; the distance brings the
+        // second's (straight and right: 17)
+        t += 3000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(TURN_RIGHT, new int[]{4}, new int[]{1}, new int[]{5}));
+        TurnFormat.onNextTurn(4, 2, 14);
+        assertEquals("the first right turn at 20 m: 2065", 2065, sideAt(67, 90.0f, 20));
+        t += 1000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(TURN_RIGHT, new int[]{1}, new int[]{1, 5}));
+        TurnFormat.onNextTurn(4, 2, 14);
+        TurnFormat.formatTBT(67, 65535, 90.0f, 20, 0, 0, 0, 32);
+        assertEquals("a frame at the second's callback: still the first's 2065", 2065, TurnFormat.getTbtSideStreet());
+        TurnFormat.onNextTurnDistance(400, 400, 0);
+        TurnFormat.onNextTurn(4, 2, 14);
+        assertEquals("the second's distance: its own 17", 17, sideAt(67, 90.0f, 390));
+        // A third alike, its distance first (jumping up): held, and no lanes until its callback,
+        // which takes its dump's at once
+        assertEquals("the second at 20 m: 17", 17, sideAt(67, 90.0f, 20));
+        t += 1000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onNextTurnDistance(450, 450, 0);
+        assertEquals("the third's distance first: held", "distance-first", formatHeld(67, 90.0f, 450));
+        LaneLogger.onNavDump(laneDump(TURN_RIGHT, new int[]{4}, new int[]{1}, new int[]{5}));
+        TurnFormat.onNextTurn(4, 2, 14);
+        TurnFormat.formatTBT(67, 65535, 90.0f, 450, 0, 0, 0, 32);
+        assertEquals("its callback: its own 2065 at once", 2065, TurnFormat.getTbtSideStreet());
+        // A dump the callback doesn't fit (a left turn's, a right turn's callback): none
+        t += 3000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(TURN_LEFT, new int[]{4}, new int[]{1}, new int[]{5}));
+        TurnFormat.onNextTurn(4, 2, 8);
+        assertEquals("a left turn's dump, a right turn's callback: none", 0, sideAt(67, 90.0f, 300));
+        // ... nor one older than RAW_FRESH_MS at the callback
+        t += 3000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(TURN_RIGHT, new int[]{4}, new int[]{1}, new int[]{5}));
+        t += TurnFormat.RAW_FRESH_MS + 100L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onNextTurn(4, 2, 9);
+        assertEquals("a dump too old for its callback: none", 0, sideAt(67, 90.0f, 300));
+        // A distance jumping up with no callback since the last distance (a step not described yet):
+        // no lanes until its dump and callback
+        t += 3000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(TURN_RIGHT, new int[]{4}, new int[]{1}, new int[]{5}));
+        TurnFormat.onNextTurn(4, 2, 10);
+        assertEquals("a right turn: 2065", 2065, sideAt(67, 90.0f, 30));
+        t += 1000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onNextTurnDistance(420, 420, 0);
+        TurnFormat.onNextTurn(4, 2, 10);
+        assertEquals("a distance jump, then a callback without a dump: none", 0, sideAt(67, 90.0f, 410));
+        LaneLogger.onNavDump(laneDump(TURN_RIGHT, new int[]{1}, new int[]{1, 5}));
+        TurnFormat.onNextTurn(4, 2, 10);
+        assertEquals("... its dump and callback: 17", 17, sideAt(67, 90.0f, 400));
+        // Rerouting: the step's lanes go (taken, or a dump's for the next distance); the new route's
+        // come with its next dump and callback
+        t += 3000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(TURN_RIGHT, new int[]{4}, new int[]{1}, new int[]{5}));
+        TurnFormat.onNextTurn(4, 2, 11);
+        assertEquals("before the reroute: 2065", 2065, sideAt(67, 90.0f, 300));
+        LaneLogger.onNavDump(laneDump(TURN_RIGHT, new int[]{1}, new int[]{1, 5}));
+        TurnFormat.onNextTurn(4, 2, 11);
+        TurnFormat.onStatus(3);
+        TurnFormat.onStatus(1);
+        assertEquals("after the reroute, the same maneuver: none", 0, sideAt(67, 90.0f, 290));
+        LaneLogger.onNavDump(laneDump(TURN_RIGHT, new int[]{1}, new int[]{1, 5}));
+        TurnFormat.onNextTurn(4, 2, 11);
+        assertEquals("... the new route's dump and callback: 17", 17, sideAt(67, 90.0f, 280));
+        // Two left turns alike, the second's distance up by no more than DIST_JUMP_METERS: one
+        // maneuver to the turn view, but each dump replaces the lanes at its distance, lanes or none
+        t += 3000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(TURN_LEFT, new int[]{4}, new int[]{1}));
+        TurnFormat.onNextTurn(4, 1, 12);
+        assertEquals("the first left turn: 2049", 2049, sideAt(70, 270.0f, 30));
+        t += 1000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(TURN_LEFT));
+        TurnFormat.onNextTurn(4, 1, 12);
+        assertEquals("the second, without lanes, 30 m on: none", 0, sideAt(70, 270.0f, 60));
+        t += 1000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(TURN_LEFT, new int[]{6, 4}, new int[]{4}, new int[]{1}));
+        TurnFormat.onNextTurn(4, 1, 12);
+        assertEquals("... its next dump's lanes: 2561", 2561, sideAt(70, 270.0f, 55));
+
+        // The switch is read at most every 2 s
+        sideRoads("lanes");
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.sideRoads();
+        android.os.SystemProperties.setForTest(TurnFormat.SIDE_ROADS_PROP, "off");
+        TurnFormat.setMockNowForTest(t + 1000L);
+        assertEquals("1 s after a read: the value read then", TurnFormat.SIDE_ROADS_LANES, TurnFormat.sideRoads());
+        TurnFormat.setMockNowForTest(t + 2100L);
+        assertEquals("2.1 s after: the new value", TurnFormat.SIDE_ROADS_OFF, TurnFormat.sideRoads());
+        t += 3000L;
+
+        // Outside code 13 nothing changes: a U-turn (31) has the bare side street of its code
+        sideRoads("lanes");
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(U_TURN_LEFT, new int[]{8, 4}, new int[]{1}));
+        TurnFormat.onNextTurn(6, 1, -1);
+        assertEquals("U-turn (31): 0", 0, sideAt(72, 180.0f, 300));
+        assertEquals("... 31", 31, TurnFormat.getTbtDisplayType());
+        assertEquals("... no source", null, TurnFormat.getTbtSideFrom());
+        // ar_hud off: GPM's frame, nothing of ours
+        TurnFormat.setArHudFlagForTest(false);
+        t += 3000L;
+        TurnFormat.setMockNowForTest(t);
+        LaneLogger.onNavDump(laneDump(TURN_RIGHT, new int[]{4}, new int[]{1}, new int[]{5}));
+        TurnFormat.onNextTurn(4, 2, -1);
+        assertEquals("ar_hud off: GPM's side street", 65535, sideAt(67, 90.0f, 300));
+        assertEquals("ar_hud off: GPM's type", 67, TurnFormat.getTbtDisplayType());
+        assertEquals("... no source", null, TurnFormat.getTbtSideFrom());
+        TurnFormat.setArHudFlagForTest(true);
+
+        sideRoads(null);
+        TurnFormat.onStatus(0);
+        TurnFormat.resetTrapForTest();
+        TurnFormat.setMockNowForTest(null);
+        TurnFormat.setArHudFlagForTest(false);
+        android.os.SystemProperties.clearForTest();
+        LaneLogger.setLaneBoxForTest(Boolean.TRUE);
+        System.out.println("PASS: side roads: map as before, off, the step's own lanes (the arrow's way among them), both.");
+    }
+
+    /** GPM's frame for the maneuver shown: the hold that kept it back, or null. */
+    private static String formatHeld(int gpmType, float dir, int meters) {
+        TurnFormat.formatTBT(gpmType, 65535, dir, meters, 0, 0, 0, 32);
+        return TurnFormat.getHoldForTest();
     }
 }

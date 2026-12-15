@@ -13,7 +13,7 @@ import java.util.PriorityQueue;
 
 /**
  * Virtual-time replay verification of TurnFormat and LaneLogger across smooth countdown,
- * car-speed validation, coarse-step approaches, stop-line
+ * car-speed validation, coarse-step approaches, car-all lane-box synchronization, stop-line
  * release, orphan-tick races, and inside-window maneuver latching.
  */
 public class TbtReplayTest {
@@ -110,9 +110,33 @@ public class TbtReplayTest {
             int hudUnit = -1;
             int hudTenths = -1;
             int hudInt = -1;
+            int remDist = -1;
+            int remUnit = -1;
+            int remTenths = -1;
+            /** Every lane-box distance sent, in order. */
+            final List<Integer> remSent = new ArrayList<Integer>();
             /** Every turn frame's display type, in order. */
             final List<Integer> types = new ArrayList<Integer>();
             int trapBar = -1;
+            /** The lane count of the last lane frame (-1 before any), and how many frames went. */
+            int laneCount = -1;
+            int laneFrames = 0;
+            /**
+             * Runs once inside the next lane frame with lanes, before it lands: what happened on other
+             * threads while that binder call went.
+             */
+            Runnable duringLaneSend = null;
+
+            @Override
+            public void updateLaneInfo(byte[] laneInfo) {
+                if (duringLaneSend != null && laneInfo != null && laneInfo.length >= 2 && (laneInfo[1] & 0xff) > 0) {
+                    Runnable r = duringLaneSend;
+                    duringLaneSend = null;
+                    r.run();
+                }
+                laneFrames++;
+                laneCount = (laneInfo != null && laneInfo.length >= 2) ? (laneInfo[1] & 0xff) : -1;
+            }
 
             @Override
             public void updateTBTInfo(int displayType, int sideStreet, float direction, float distance,
@@ -141,6 +165,14 @@ public class TbtReplayTest {
             }
 
             @Override
+            public void updateRemainDis(int remainedDistance, int scaleUnit, int underDecimal, int tg) {
+                remDist = remainedDistance;
+                remUnit = scaleUnit;
+                remTenths = underDecimal;
+                remSent.add(remainedDistance);
+            }
+
+            @Override
             public void updateTBTTrapInfoNew(NaviTbtTrapInfo info) {
                 trapBar = info.barGraphLevel;
             }
@@ -160,10 +192,15 @@ public class TbtReplayTest {
             lastDisplay = 0;
             lastUnit = 0;
             running = false;
+            cluster.remSent.clear();
             cluster.types.clear();
+            cluster.laneCount = -1;
+            cluster.laneFrames = 0;
+            cluster.duringLaneSend = null;
 
             SystemProperties.clearForTest();
             SystemProperties.setForTest("persist.eg.ar_hud", "1");
+            SystemProperties.setForTest("persist.eg.car_lanes", "1");
             LaneLogger.resetSwitchCachesForTest();
             TurnFormat.resetFlagCachesForTest();
             TurnFormat.setArHudFlagForTest(true);
@@ -197,6 +234,17 @@ public class TbtReplayTest {
                 checkInStep();
             }
             setTime(until);
+        }
+
+        /**
+         * Another thread's car-lanes-rx (the car's frame) while GPM's callback thread or the cluster
+         * handler is in a lane send: the receiver updates the car's state and posts its refresh; when
+         * the handler is free (the send is on the callback thread) it runs that refresh meanwhile.
+         */
+        void carFrameDuringSend(byte[] frame) {
+            LaneLogger.onCarFrameForTest(frame);
+            LaneLogger.refreshCarAllLanesForTest();
+            if (!running) advanceTo(now);
         }
 
         void warmValidateSpeed(long startT, int carKmh, float paceMps, int intervals) {
@@ -256,8 +304,25 @@ public class TbtReplayTest {
             });
         }
 
+        /** The phone's lanes, as GPM's sendLanes hands them over (on the callback thread). */
+        void lanes(String laneHex) {
+            int sc = scaleOf(lastUnit);
+            float fb = sc == 3 ? (lastUnit == 6 ? lastDisplay / 1000.0f : lastDisplay) : lastDisplay / 1000.0f;
+            LaneLogger.sendLanes(handler, cluster, laneHex, gpmLaneFrame(laneHex), fb, sc);
+        }
+
         void carSpeed(int kmh, boolean valid) {
             TurnFormat.onVehicleSpeed(kmh, valid);
+        }
+
+        void carFrame(byte[] frame) {
+            LaneLogger.onCarFrameForTest(frame);
+            LaneLogger.refreshCarAllLanesForTest();
+        }
+
+        void carDistFeet(int feet) {
+            LaneLogger.onCarDistForTest(new int[]{feet, 3, 0});
+            LaneLogger.refreshCarAllLanesForTest();
         }
 
         void dispatchUpdateTbt() {
@@ -273,6 +338,7 @@ public class TbtReplayTest {
             if (!TurnFormat.isHeld()) {
                 float[] hd = TurnFormat.shownDisplay(fb, scale);
                 LaneLogger.sendHudDistIfChanged(cluster, hd[0], (int) hd[1]);
+                LaneLogger.onDistanceChanged(cluster, fb, scale);
             }
         }
 
@@ -283,11 +349,56 @@ public class TbtReplayTest {
             if (Math.abs(hud - cluster.tbtDist) > 0.051f || cluster.hudUnit != cluster.tbtScale) {
                 mismatches++;
             }
+            if (cluster.laneCount > 0) {
+                if (cluster.remDist < 0 || cluster.remDist == 65535) {
+                    mismatches++;
+                    return;
+                }
+                float rem = cluster.remDist + cluster.remTenths / 10.0f;
+                if (LaneLogger.boxKindForTest() == LaneLogger.BOX_JUNCTION) {
+                    float carM = LaneLogger.getLatestCarDistMeters();
+                    if (carM >= 0.0f) {
+                        float[] exp = TurnFormat.stockDistance(Math.round(carM), TurnFormat.imperial(scaleOf(lastUnit)));
+                        if (Math.abs(rem - exp[0]) > 0.051f || cluster.remUnit != (int) exp[1]) {
+                            mismatches++;
+                        }
+                    }
+                } else if (Math.abs(rem - cluster.tbtDist) > 0.051f || cluster.remUnit != cluster.tbtScale) {
+                    mismatches++;
+                }
+            }
         }
     }
 
     private static int[] defaultTrap() {
         return new int[]{0, 0, 3, 0, 0, 0, 0, 0, 25, 0, 1, 2, 9, 0, 0, 0, 0, 0, 0, 0, 2, 0};
+    }
+
+    private static byte[] sampleCarFrame() {
+        byte[] f = new byte[43];
+        f[0] = (byte) 0xf1;
+        f[1] = 3;
+        f[3] = 0x01; f[4] = 0x01; f[5] = 0x05;
+        f[19] = 0x07; f[22] = 0x01; f[25] = 0x10; f[26] = 0x12;
+        return f;
+    }
+
+    private static byte[] clearCarFrame() {
+        return new byte[]{(byte) 0xf1, 0};
+    }
+
+    /** GPM's own frame for a lane string, as its sendLanes makes it: count, then status and three pieces each. */
+    private static byte[] gpmLaneFrame(String laneHex) {
+        byte[] f = new byte[81];
+        f[0] = (byte) 0xf1;
+        int n = LaneLogger.laneByte(laneHex, 0);
+        if (n <= 0 || n > 8) return f;
+        f[1] = (byte) n;
+        for (int k = 0; k < n; k++) {
+            f[3 + k] = (byte) LaneLogger.laneByte(laneHex, 2 + 8 * k);
+            for (int j = 0; j < 3; j++) f[19 + 3 * k + j] = (byte) LaneLogger.laneByte(laneHex, 4 + 8 * k + 2 * j);
+        }
+        return f;
     }
 
     private static int scaleOf(int unit) {
@@ -305,6 +416,8 @@ public class TbtReplayTest {
         // A North American unit, as the drives were recorded: GPM's start() gives TurnFormat
         // GPM's exit rule (the car navigation's exit cards)
         TurnFormat.setExitCards(164);
+        // The lane box is behind its switch (aa_lanes); these tests are about it
+        LaneLogger.setLaneBoxForTest(Boolean.TRUE);
         TurnFormat.setSpeedUnitDirForTest(new java.io.File("/proc/evergreen-speed-unit-cannot-write"));
         System.out.println("Running TbtReplayTest...");
         testCoarseApproachWithCarAllLanes();
@@ -314,7 +427,11 @@ public class TbtReplayTest {
         testDelayedZeroSpeedStopLineRelease();
         testOneHzValidatedApproach();
         testUnvalidatedAndWrongUnitModes();
+        testNoCountdownBlanksCarAllBox();
         testRerouteThenSameFrameLeavesRecalculating();
+        testManeuverChangeKeepsGoogleLaneBox();
+        testCarLanesDuringAppLaneSend();
+        testGuidanceEndDuringLaneSend();
         testEdgeGuardsAndLatch();
         testReplayAbrpRoundaboutsAndFork();
         testReplayAbrpRoundaboutCarryover();
@@ -448,13 +565,17 @@ public class TbtReplayTest {
         env.turn(4, 2, -1);
         env.dist(244, 800000, 6);
         env.advanceTo(base);
+        env.carFrame(sampleCarFrame());
+        env.carDistFeet(700);
         env.advanceTo(base);
+        env.lanes("");
 
         // Relative-ms numeric schedule {dtMs, kind, a, b}
-        // kind: 1=speed(kmh), 2=dist(m,dispE3)
+        // kind: 1=speed(kmh), 2=dist(m,dispE3), 3=carDist(ft), 4=lanes(""), 5=clearCarFrame
         int[][] events = {
             {350, 1, 12, 0},
             {368, 2, 213, 700000},
+            {512, 3, 700, 0},
             {549, 1, 14, 0},
             {749, 1, 15, 0},
             {1031, 1, 16, 0},
@@ -465,31 +586,45 @@ public class TbtReplayTest {
             {2514, 1, 23, 0},
             {2914, 1, 25, 0},
             {3117, 1, 26, 0},
+            {3205, 3, 650, 0},
             {3595, 1, 28, 0},
             {4196, 1, 29, 0},
             {4595, 1, 31, 0},
+            {5162, 3, 600, 0},
             {5276, 1, 32, 0},
+            {5311, 4, 0, 0},
             {5316, 2, 183, 600000},
             {5877, 1, 33, 0},
             {6960, 1, 35, 0},
+            {7188, 3, 550, 0},
             {8396, 2, 152, 500000},
             {8439, 1, 36, 0},
+            {8543, 3, 500, 0},
+            {9937, 3, 450, 0},
             {11006, 1, 38, 0},
+            {11217, 3, 400, 0},
             {11300, 2, 122, 400000},
+            {13249, 3, 350, 0},
             {14054, 1, 36, 0},
             {14568, 2, 91, 300000},
+            {14729, 3, 300, 0},
             {14853, 1, 35, 0},
+            {15251, 3, 250, 0},
             {15333, 1, 33, 0},
             {15934, 1, 32, 0},
             {16415, 1, 31, 0},
             {17217, 1, 29, 0},
+            {17271, 3, 200, 0},
             {17448, 2, 61, 200000},
             {18498, 1, 28, 0},
+            {19144, 3, 150, 0},
             {20233, 2, 30, 100000},
+            {21033, 3, 100, 0},
             {21745, 1, 26, 0},
             {22175, 2, 27, 90000},
             {22546, 1, 25, 0},
             {23028, 1, 23, 0},
+            {23051, 3, 50, 0},
             {23233, 2, 18, 60000},
             {23428, 1, 22, 0},
             {23629, 1, 21, 0},
@@ -498,10 +633,13 @@ public class TbtReplayTest {
             {24474, 2, 15, 50000},
             {24507, 1, 16, 0},
             {24711, 1, 15, 0},
+            {25074, 3, 40, 0},
             {25376, 2, 9, 30000},
             {25589, 1, 14, 0},
             {26190, 1, 15, 0},
-            {26590, 1, 16, 0}
+            {26424, 3, 20, 0},
+            {26590, 1, 16, 0},
+            {27127, 5, 0, 0}
         };
 
         boolean sawMidApproachMatch = false;
@@ -514,22 +652,33 @@ public class TbtReplayTest {
             switch (ev[1]) {
                 case 1: env.carSpeed(ev[2], true); break;
                 case 2: env.dist(ev[2], ev[3], 6); break;
+                case 3: env.carDistFeet(ev[2]); break;
+                case 4: env.lanes(""); break;
+                case 5:
+                    env.carFrame(clearCarFrame());
+                    env.lanes("");
+                    break;
             }
             env.advanceTo(t);
             if (ev[0] == 15333) {
                 env.advanceTo(base + 15600L);
-                // The turn's distance (the card's), smoothed below 200 ft
+                // The car's junction is the turn: the lane box shows the turn's distance (the card's), smoothed below 200 ft
+                assertEquals("coarse mid-approach: the turn's junction, its lanes with the turn's distance",
+                        LaneLogger.BOX_TURN, LaneLogger.boxKindForTest());
+                assertEquals("coarse mid-approach: lane box shows the card's distance", (int) env.cluster.tbtDist, env.cluster.remDist);
                 assertTrue("coarse mid-approach: countdown smoothed below 200 ft", env.cluster.tbtDist <= 150.0f);
                 sawMidApproachMatch = true;
             } else if (ev[0] == 21745) {
-                // Car dist is 100 ft, speed 26 km/h -> countdown holds 10 ft
+                // Car dist is 100 ft, speed 26 km/h -> countdown holds 10 ft, and so does the lane box
                 assertEquals("coarse stop-line hold: countdown holds 10 ft", 10.0f, env.cluster.tbtDist);
+                assertEquals("coarse stop-line hold: lane box holds the card's 10 ft", 10, env.cluster.remDist);
                 sawRollingHoldMatch = true;
             } else if (ev[0] == 26590) {
-                // After dipping to 14 km/h and re-accelerating to 16 km/h, 0 ft remains latched on cluster
-                // and HUD
+                // After dipping to 14 km/h and re-accelerating to 16 km/h, 0 ft remains latched on cluster, HUD
+                // and lane box
                 assertEquals("coarse slow release: countdown latched 0 ft", 0.0f, env.cluster.tbtDist);
                 assertEquals("coarse slow release: HUD latched 0 ft", 0, env.cluster.hudInt);
+                assertEquals("coarse slow release: lane box latched 0 ft", 0, env.cluster.remDist);
                 sawSlowDropZeroMatch = true;
             }
         }
@@ -537,6 +686,7 @@ public class TbtReplayTest {
         assertEquals("coarse 0 step-ups", 0, env.stepUps);
         assertEquals("coarse 0 cluster/HUD/lane-box mismatches", 0, env.mismatches);
         assertTrue("coarse ran smooth ticks", env.ticksPosted > 10);
+        assertEquals("coarse cleared car-all lane box on 0-lane frame", 65535, env.cluster.remDist);
         assertTrue("coarse checkpoints observed", sawMidApproachMatch && sawRollingHoldMatch && sawSlowDropZeroMatch);
 
         // Next turn arrives cleanly
@@ -545,12 +695,12 @@ public class TbtReplayTest {
         env.dist(183, 600000, 6);
         env.advanceTo(base + 27220L);
         assertEquals("coarse next maneuver clears zero latch (600 ft)", 600.0f, env.cluster.tbtDist);
-        System.out.println("PASS: Coarse approach replay.");
+        System.out.println("PASS: Coarse approach replay with synchronized car-all lane box.");
     }
 
     /**
      * Stopping at a red light past the stop line (without new Google distance callbacks)
-     * releases 10 ft -> 0 ft across cluster/HUD on the next tick, and keeps
+     * releases 10 ft -> 0 ft across cluster/HUD/lane box on the next tick, and keeps
      * 0 ticks across 10 s of silence at 0 km/h with minor GPS jitter.
      */
     private static void testBrakeToZeroAtStopLineAndRedLightSilence() {
@@ -560,15 +710,18 @@ public class TbtReplayTest {
         env.warmValidateSpeed(10000L, 36, 10.0f, 10);
 
         long base = 50000L;
+        String google2 = "020207000001010000"; // phone-supplied lanes (mode=google)
         env.advanceTo(base);
         env.turn(4, 1, -1);
         env.carSpeed(20, true);
         env.dist(25, 82000, 6);
         env.advanceTo(base);
+        env.lanes(google2);
         env.advanceTo(base);
 
         assertEquals("rolling >= 15 km/h holds 10 ft on cluster", 10.0f, env.cluster.tbtDist);
         assertEquals("rolling >= 15 km/h holds 10 ft on HUD", 10, env.cluster.hudInt);
+        assertEquals("rolling >= 15 km/h holds 10 ft on lane box", 10, env.cluster.remDist);
         assertTrue("tick scheduled while moving at 10 ft", TurnFormat.isSmoothTicking());
 
         // Driver brakes to full stop; no further distance callbacks arrive
@@ -577,6 +730,7 @@ public class TbtReplayTest {
         env.advanceTo(base + 260L);
         assertEquals("stop tick releases 10 ft -> 0 ft on cluster", 0.0f, env.cluster.tbtDist);
         assertEquals("stop tick releases 10 ft -> 0 ft on HUD", 0, env.cluster.hudInt);
+        assertEquals("stop tick releases 10 ft -> 0 ft on lane box", 0, env.cluster.remDist);
         assertTrue("stop tick stops rescheduling", !TurnFormat.isSmoothTicking());
 
         // 10 s silence at 0 km/h with minor GPS wander: zero spurious ticks
@@ -587,12 +741,13 @@ public class TbtReplayTest {
         assertEquals("0 km/h silence schedules 0 smooth ticks", 0, env.ticksPosted);
         assertEquals("stays 0 ft across red-light silence", 0.0f, env.cluster.tbtDist);
 
-        // Re-accelerating on the same maneuver stays latched at 0 ft on cluster and HUD
+        // Re-accelerating on the same maneuver stays latched at 0 ft on cluster, HUD, and lane box
         env.carSpeed(20, true);
         env.dist(24, 79000, 6);
         env.advanceTo(base + 10100L);
         assertEquals("zero latch keeps 0 ft on cluster after re-acceleration", 0.0f, env.cluster.tbtDist);
         assertEquals("zero latch keeps 0 ft on HUD after re-acceleration", 0, env.cluster.hudInt);
+        assertEquals("zero latch keeps 0 ft on lane box after re-acceleration", 0, env.cluster.remDist);
         assertEquals("0 mismatches during brake/stop", 0, env.mismatches);
         System.out.println("PASS: Stop-line brake release and red-light silence.");
     }
@@ -600,7 +755,7 @@ public class TbtReplayTest {
     /**
      * When a car holds 10 ft past the stop line and stops > 2 s after the last distance report
      * (after any smooth tick chain has expired, or when smoothing is inactive), onVehicleSpeed(0)
-     * releases 10 ft -> 0 ft and latches 0 ft across cluster/HUD.
+     * releases 10 ft -> 0 ft and latches 0 ft across cluster/HUD/lane box.
      */
     private static void testDelayedZeroSpeedStopLineRelease() {
         for (int mode = 0; mode < 2; mode++) {
@@ -613,6 +768,7 @@ public class TbtReplayTest {
             }
 
             long base = 50000L;
+            String google2 = "020207000001010000"; // phone-supplied lanes (mode=google)
             env.advanceTo(base);
             env.turn(4, 1, -1);
             env.carSpeed(20, true);
@@ -620,10 +776,12 @@ public class TbtReplayTest {
             env.advanceTo(base + 1000L);
             env.dist(27, 88587, 6);
             env.advanceTo(base + 1010L);
+            env.lanes(google2);
             env.advanceTo(base + 1010L);
 
             assertEquals("delayed stop mode=" + mode + " holds 10 ft on cluster", 10.0f, env.cluster.tbtDist);
             assertEquals("delayed stop mode=" + mode + " holds 10 ft on HUD", 10, env.cluster.hudInt);
+            assertEquals("delayed stop mode=" + mode + " holds 10 ft on lane box", 10, env.cluster.remDist);
 
             // > 2 s with no further distance reports: smooth tick chain is expired
             env.advanceTo(base + 3600L);
@@ -635,6 +793,7 @@ public class TbtReplayTest {
             env.advanceTo(base + 3610L);
             assertEquals("delayed stop mode=" + mode + " releases cluster to 0 ft", 0.0f, env.cluster.tbtDist);
             assertEquals("delayed stop mode=" + mode + " releases HUD to 0 ft", 0, env.cluster.hudInt);
+            assertEquals("delayed stop mode=" + mode + " releases lane box to 0 ft", 0, env.cluster.remDist);
 
             // Re-accelerating on the same maneuver must keep 0 ft latched
             env.carSpeed(20, true);
@@ -650,6 +809,8 @@ public class TbtReplayTest {
         env.warmValidateSpeed(10000L, 36, 10.0f, 10);
         long base = 60000L;
         env.advanceTo(base);
+        env.carFrame(sampleCarFrame());
+        env.carDistFeet(10);
         env.turn(4, 2, -1);
         env.carSpeed(18, true);
         env.dist(42, 137795, 6);
@@ -729,6 +890,40 @@ public class TbtReplayTest {
     }
 
     /**
+     * When car-all lanes show for an earlier straight-through junction with no turn countdown
+     * (before first turn, or during recalculating), the lane box blanks (65535, 15, 15) and
+     * switches to the turn countdown once active.
+     */
+    private static void testNoCountdownBlanksCarAllBox() {
+        VirtualEnv env = new VirtualEnv();
+        env.init(10000L, false);
+        env.status(0);
+        env.advanceTo(11000L);
+        env.carFrame(sampleCarFrame());
+        env.carDistFeet(850);
+        byte[] built = LaneLogger.buildLaneFrame("", new byte[]{(byte) 0xf1});
+        assertTrue("car-all lanes built when idle", LaneLogger.hasLanes(built));
+        LaneLogger.onLanesDispatched(env.cluster, true, 0.0f, 2);
+        env.advanceTo(11000L);
+        assertEquals("idle car-all blanks lane box dist", 65535, env.cluster.remDist);
+        assertEquals("idle car-all blanks lane box unit", 15, env.cluster.remUnit);
+
+        env.status(1);
+        env.turn(19, 2, 0);
+        env.dist(2575, 1600, 4);
+        env.advanceTo(12000L);
+        assertEquals("active turn populates car-all box with car junction 850 ft", 850, env.cluster.remDist);
+        assertEquals("active turn car-all unit feet", 3, env.cluster.remUnit);
+        assertEquals("active turn car-all tenths 0", 0, env.cluster.remTenths);
+
+        env.status(3);
+        env.advanceTo(13100L); // 1s reroute timer fires -> Recalculating...
+        assertTrue("recalculating active", TurnFormat.isRecalculatingShown());
+        assertEquals("recalculating blanks lane box dist", 65535, env.cluster.remDist);
+        System.out.println("PASS: No-countdown blanking in car-all mode.");
+    }
+
+    /**
      * The reroute card (frame 10) goes to the cluster around sendTBT. Guidance that comes straight
      * back with the frame last sent before it must still be sent, not taken for a repeat, or the
      * cluster stays on Recalculating until the distance changes.
@@ -756,6 +951,144 @@ public class TbtReplayTest {
         assertEquals("the same turn frame as before the card is sent again", guided, env.cluster.tbtType);
         assertEquals("with its distance", guidedDist, env.cluster.tbtDist);
         System.out.println("PASS: After the reroute card, the same frame is sent again.");
+    }
+
+    /**
+     * Google Maps with its own lanes, the car-style format on: at a maneuver change the bridge sends
+     * the new maneuver, then its lanes, and its distance a few ms later. The lane box keeps the old
+     * maneuver's distance until the new one arrives, never blank (65535) in between; a reroute
+     * still blanks it.
+     */
+    private static void testManeuverChangeKeepsGoogleLaneBox() {
+        VirtualEnv env = new VirtualEnv();
+        env.init(10000L, false);
+        env.status(1);
+        String lanesA = "050101000001010000010100000202000002020000";
+        String lanesB = "03010100000101000002020000";
+
+        // A right turn with Maps' five lanes: 302 m - 28 m = 274 m, 900 ft
+        env.turn(4, 2, -1);
+        env.lanes(lanesA);
+        env.advanceTo(10002L);
+        env.dist(302, 1000000, 6);
+        env.advanceTo(10002L);
+        assertEquals("first maneuver's lane box", 900, env.cluster.remDist);
+        assertTrue("Maps' own lanes (not car-all)", !LaneLogger.isCarAllActiveForTest());
+        List<Integer> sent = env.cluster.remSent;
+        int from = sent.lastIndexOf(900);
+
+        // A slight right next: maneuver, lanes, and 2 ms later its distance (272 - 28 = 244 m, 800 ft)
+        env.advanceTo(15000L);
+        env.turn(3, 2, -1);
+        env.lanes(lanesB);
+        env.advanceTo(15000L);
+        env.advanceTo(15002L);
+        env.dist(272, 800000, 6);
+        env.advanceTo(15002L);
+        List<Integer> seq = new ArrayList<Integer>(sent.subList(from, sent.size()));
+        List<Integer> want = new ArrayList<Integer>();
+        want.add(900);
+        want.add(800);
+        assertTrue("maneuver change: lane box " + want + ", sent " + seq, seq.equals(want));
+
+        // A reroute blanks the box, even with a distance-first hold pending
+        env.advanceTo(20000L);
+        env.dist(500, 1600000, 6);
+        env.advanceTo(20000L);
+        env.status(3);
+        env.advanceTo(21100L);
+        assertTrue("recalculating active", TurnFormat.isRecalculatingShown());
+        assertEquals("recalculating blanks the lane box", 65535, env.cluster.remDist);
+        System.out.println("PASS: A maneuver change keeps Maps' lane box (no blank before the new distance).");
+    }
+
+    /** ABRP (no lanes of its own) on a right turn 0.5 mi away, its first lane callback sent. */
+    private static VirtualEnv abrpTurn() {
+        VirtualEnv env = new VirtualEnv();
+        env.init(10000L, false);
+        env.status(1);
+        env.turn(4, 2, -1);
+        env.dist(805, 500, 4);
+        env.lanes("");
+        env.advanceTo(10000L);
+        assertEquals("ABRP: no lanes", 0, env.cluster.laneCount);
+        return env;
+    }
+
+    /**
+     * ABRP with the car's junction lanes: the car's lanes change while ABRP's lane callback is
+     * sending the junction's lanes (the car-lanes-rx on its own thread, the binder call still
+     * going). Every lane frame goes from the cluster handler, so the car's change is sent after it:
+     * a clear ends with no lanes and a blank box, a new junction with its lanes, and both stay
+     * so through ABRP's next callback.
+     */
+    private static void testCarLanesDuringAppLaneSend() {
+        // The car clears the junction while ABRP's callback sends its lanes
+        final VirtualEnv env = abrpTurn();
+        env.setTime(11000L);
+        env.carFrame(sampleCarFrame());
+        env.carDistFeet(600);
+        env.cluster.duringLaneSend = new Runnable() {
+            @Override public void run() { env.carFrameDuringSend(clearCarFrame()); }
+        };
+        env.lanes("");
+        env.advanceTo(11000L);
+        assertTrue("the junction's lanes went", env.cluster.duringLaneSend == null);
+        env.advanceTo(12000L);
+        env.lanes("");
+        env.advanceTo(12000L);
+        assertEquals("car clear during ABRP's lane send: no lanes", 0, env.cluster.laneCount);
+        assertEquals("car clear during ABRP's lane send: blank box", 65535, env.cluster.remDist);
+
+        // A new junction while ABRP's callback sends the old one's lanes
+        final VirtualEnv env2 = abrpTurn();
+        final byte[] next = new byte[43];
+        next[0] = (byte) 0xf1;
+        next[1] = 2;
+        next[3] = 0x01;
+        next[4] = 0x01;
+        next[19] = 0x01;
+        next[22] = 0x03;
+        env2.setTime(11000L);
+        env2.carFrame(sampleCarFrame());
+        env2.carDistFeet(600);
+        env2.cluster.duringLaneSend = new Runnable() {
+            @Override public void run() { env2.carFrameDuringSend(next); }
+        };
+        env2.lanes("");
+        env2.advanceTo(11000L);
+        assertTrue("the old junction's lanes went", env2.cluster.duringLaneSend == null);
+        env2.advanceTo(12000L);
+        env2.lanes("");
+        env2.advanceTo(12000L);
+        assertEquals("new junction during ABRP's lane send: its 2 lanes", 2, env2.cluster.laneCount);
+        assertEquals("new junction: the junction's distance (600 ft)", 600, env2.cluster.remDist);
+        System.out.println("PASS: The car's lanes changing during a phone lane send end right (one thread).");
+    }
+
+    /**
+     * Guidance ends (GPM's callback thread: resetLaneDedupe, the box and the lanes blanked) while the
+     * cluster handler is sending lanes: the lanes and the box end blank, whichever landed last.
+     */
+    private static void testGuidanceEndDuringLaneSend() {
+        final VirtualEnv env = abrpTurn();
+        env.setTime(11000L);
+        env.cluster.duringLaneSend = new Runnable() {
+            @Override public void run() {
+                // releaseGuidance on the callback thread, its blanks landing before the lanes do
+                LaneLogger.resetLaneDedupe();
+                LaneLogger.clearRemainDis(env.cluster);
+                env.cluster.updateLaneInfo(clearCarFrame());
+                TurnFormat.onStatus(0);
+            }
+        };
+        env.carFrame(sampleCarFrame());
+        env.carDistFeet(600);
+        env.advanceTo(11000L);
+        assertTrue("the lanes went as guidance ended", env.cluster.duringLaneSend == null);
+        assertEquals("guidance end during a lane send: no lanes", 0, env.cluster.laneCount);
+        assertEquals("guidance end during a lane send: blank box", 65535, env.cluster.remDist);
+        System.out.println("PASS: A lane send going as guidance ends is blanked after it.");
     }
 
     /**
@@ -1024,6 +1357,11 @@ public class TbtReplayTest {
             env.advanceTo(t);
             env.carSpeed(61, true);
             env.dist(m[i], m[i] * 1000, m[i] < 305 ? 6 : 4);
+            if (i == 3) {
+                // The car's junction 400 ft on, after the fork's 3D view started
+                env.carFrame(sampleCarFrame());
+                env.carDistFeet(400);
+            }
         }
         env.advanceTo(t + 100L);
         int from = env.cluster.types.size();
@@ -1035,6 +1373,7 @@ public class TbtReplayTest {
         for (int i = 0; i < feet.length; i++) {
             env.advanceTo(t + 700L * (i + 1));
             env.carSpeed(61, true);
+            env.carDistFeet(feet[i]);
         }
         // The app's next callback: the same fork, then (1 ms on) its new distance
         t += 6000L;

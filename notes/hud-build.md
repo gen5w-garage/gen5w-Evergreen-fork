@@ -5,7 +5,13 @@ GPM and navigation app: the car's 3D turn view inside the car's own turn
 window (distance steps, bar, countdown, stop-line distance), the car's own
 flat cards before it (freeway exits, Y forks and keeps), the destination
 symbol on the stop's side, roundabout icons by angle, no spinner fallback,
-turns-ahead icons by angle, day and
+turns-ahead icons by angle, a lane box like the car's own navigation's (each
+car junction on the way with its lanes and its own distance, empty between
+them, the turn's lanes from 0.3 mi or at the car's junction for it, with lane
+guidance from the car's lanes there for an app that sends none; for such an
+app each car junction is placed against the turn from the app's distance read
+as a range, and shows its lanes with none lit where it can't be, nothing past
+the turn), day and
 night kept through tunnels and shade. Outside the cluster, in GPM: the custom key's connectivity
 pop-over closed when GPM brought Android Auto forward for that press, and,
 behind switches, the connection timing (for wireless sessions an 8 s ping
@@ -36,7 +42,10 @@ hand from a shell, as root (`setprop persist.eg.<name> 1`).
 | Property | What |
 |---|---|
 | `ar_hud` | The car's 3D turn view inside the turn window, the car's own arrows for forks, merges and lane changes, the distance and bar counted down between the phone's updates (every 250 ms). Also, only while it is 1: the destination's street line at arrival; no frame the same as one sent under a second before; the car's speed checked against the phone's (`files/evergreen/car-speed-unit-ok`); the navigation app passes its trap frames (for the view's distance bar) to GPM |
-| `night_hold` | Day and night (the phone's) as the car's screens when its theme follows hours or the sun, else kept through tunnels and shade (below); the navigation app passes its tunnel state to GPM only while it is 1 |
+| `aa_lanes` | The lane box: the phone's lanes as the car's own navigation shows its own (one arrow per lane, lit or grey, day colours), with the distance box beside them. Off (and `car_lanes` off), GPM's `sendLanes` runs as the base has it and GPM sends no lane distance; at the end of guidance GPM blanks the box only if it drew a distance in it |
+| `car_lanes` | The lane box (as `aa_lanes`) with the car's own lanes in it, at the turn's junction, at the junctions on the way, and where the phone sends none; the navigation app passes its lane frames and distance to GPM only while it is 1 |
+| `side_roads` | With `ar_hud`, where the 3D turn view's other roads at the junction (code 13's side streets) come from: `map` (also unset or any other value), the car navigation's map, as before the switch (this build has no source for the map's roads yet, so `map` draws none, as `off`); `lanes`, a road for every way the step's own lanes point (all lanes: straight 0, slight 45, turn 90, sharp 135 each side; U-turns none), where that gives two roads or more and one of them is the arrow's own way, else no junction from the map (a slight turn keeps its fixed picture, the road going on straight beside it); `both`, the lanes' picture where there is one, else the map's (none yet, as above); `off`, no junction from the map, the slight turn's fixed picture kept. Only the side streets change: the arrow, the exits and forks are the same in each. The phone's keep left or right drawn straight on (unless its own lanes light only slight arrows, when it bends as a slight turn) gets no other road in any of them: a keep stays on its side and turns nowhere. The lanes are the step's: a dump's go with the first maneuver callback its maneuver type fits (event and side), at once for a new step, else with that callback's distance; a new maneuver never shows the last one's, and a reroute drops them. |
+| `night_hold` | Day and night (the phone's and the lane colours') as the car's screens when its theme follows hours or the sun, else kept through tunnels and shade (below); the navigation app passes its tunnel state to GPM only while it is 1 |
 | `aa_resume` | Music back after a dropped session (below); read once per session |
 | `aa_dpi` | Android Auto's screen density, 100-320; unset, or 240 (the car's own), is no override |
 | `aa_link` | The connection timing: a wireless session's ping timeout 8 s (GPM's 3 s; the session ends when the phone's answer is that late), the next try after a wireless connection error after 1 s (GPM's 3 s), up to 6 video frames waiting for the phone's acknowledgement (GPM's 4). Off, GPM's own values pass through unchanged (`AaLink`). Read as a session starts, and at each error |
@@ -104,7 +113,7 @@ Day and night (`persist.eg.night_hold`, on at 1): in automatic dimming GPM's nig
 follows the car's light sensor, which goes dark in a tunnel and under bridges and trees, while the
 car's screens follow its theme and the cluster keeps its day theme through those. `LaneLogger.nightFor`,
 called from GPM's `setNightMode` with the value it computed, gives back the one GPM keeps and
-reports to the phone. When the theme follows scheduled hours or sunrise and sunset (the theme
+reports to the phone, and the lane colours follow the same value. When the theme follows scheduled hours or sunrise and sunset (the theme
 service's `getMode()` 2 or 3), that is the system night mode the theme service sets at each change
 (`UiModeManager.getNightMode()`: 2 night, 1 day; this car's Android applies it outside car mode
 too), at once and whatever the light sensor says. A change of it is a configuration change, on
@@ -154,12 +163,12 @@ in the system log (tag `Leafia`), with the pop-up type and times in ms.
 
 | Path | What |
 |---|---|
-| `src/hud/gpm/src/` | `TurnFormat` (turn, roundabout, ahead and AR HUD formatting, smooth distance), `LaneLogger` (density override), `MediaResume` (music back after a drop), `ConnectivityKey` (the custom key's pop-over), `AaLink` (the connection timing), compiled into GPM |
+| `src/hud/gpm/src/` | `TurnFormat` (turn, roundabout, ahead and AR HUD formatting, smooth distance), `LaneLogger` (lane frames, car lanes, distance box, density override), `MediaResume` (music back after a drop), `ConnectivityKey` (the custom key's pop-over), `AaLink` (the connection timing), compiled into GPM |
 | `src/hud/gpm/stubs/` | For javac only: `NavigationCluster` (the real class is in the car's `automotive.jar`), and `GalConnectionSession` and `sink/d/d` (GPM's own) |
-| `src/hud/gpm/test/` | `TurnFormatTest`, `LaneLoggerTest`, `MediaResumeTest`, `TbtReplayTest`, `ConnectivityKeyTest` and `AaLinkTest` with small `android.os` shims; `DriveReplayTest`, recorded callbacks in `test/fixtures` (numbers only) replayed in virtual time; `ClusterBudgetTest` (the sends to the cluster through those drives, by kind and per minute, against the build before the lane box sequence, and no repeats but the named keep-alives); `PerfBudgetTest` (allocation of the bar, on C1 only so every allocation counts); `sh src/hud/gpm/test/run.sh` |
-| `src/hud/navi/src/`, `src/hud/navi/stubs/` | The navigation app's `LaneLogger`, and a `NaviConfig` stub |
-| `src/hud/navi/test/` | `NaviLoggerTest`; `patch_smali_test.py`; `sh src/hud/navi/test/run.sh` |
-| `src/hud/patch_hud_smali.py` | Every hand edit to the apps' own smali (GPM: `GpmNaviTBTManager`, `VideoSink`, `sink/b/l`, `GalReceiver`, `GalReceiverService$ConnectionHandler`, `GalConnectionSession`, `GalConnectionSession$3`, `GalReceiverService$3`, `$6`, `$13`; navigation: `sendClusterData`, status calls), as anchored edits |
+| `src/hud/gpm/test/` | `TurnFormatTest`, `LaneLoggerTest`, `MediaResumeTest`, `TbtReplayTest`, `ConnectivityKeyTest` and `AaLinkTest` with small `android.os` shims; `DriveReplayTest`, recorded callbacks in `test/fixtures` (numbers and lane strings only) replayed in virtual time; `ClusterBudgetTest` (the sends to the cluster through those drives, by kind and per minute, against the build before the lane box sequence, and no repeats but the named keep-alives); `PerfBudgetTest` (allocation and time of the lane box rebuild, the junction verdicts and the bar, on C1 only so every allocation counts); `sh src/hud/gpm/test/run.sh` |
+| `src/hud/navi/src/`, `src/hud/navi/stubs/` | The navigation app's `LaneLogger` (the car's lanes for GPM), and a `NaviConfig` stub |
+| `src/hud/navi/test/` | `NaviLoggerTest`; `patch_smali_test.py` (the car-lanes hook inside the app's lane-frame drop (#42), refused without it); `sh src/hud/navi/test/run.sh` |
+| `src/hud/patch_hud_smali.py` | Every hand edit to the apps' own smali (GPM: `GpmNaviTBTManager`, `VideoSink`, `sink/b/l`, `GalReceiver`, `GalReceiverService$ConnectionHandler`, `GalConnectionSession`, `GalConnectionSession$3`, `GalReceiverService$3`, `$6`, `$13`; navigation: `sendClusterData`, cluster messages, status calls), as anchored edits |
 | `src/hud/gpm/test/patch_smali_test.py` | The connection timing's three hooks only add the pass through `AaLink` (nothing of GPM's changes) and refuse other shapes; the `MediaResume` and `ConnectivityKey` hooks; the destination path and the roundabout hand-over to GPM's method; the name hooks, the turn list's names through `NameLines` and the check that every name sent is; the check of our calls and field references into GPM's classes (run by `src/hud/gpm/test/run.sh`) |
 | `src/hud/build.sh` | The whole rebuild, and the check against the committed set |
 | `src/hud/steps.sh` | The build steps `build.sh` runs (odexdex, baksmali, compile, smali) |
@@ -202,7 +211,8 @@ those builds stay:
   card outside the window, the HUD's) follows the same rule. A fork with no
   side gets the fork card (0xac) inside `leafiaRamp0`, where the base sets none.
 - The navigation app's lane-frame drops (0x17ef) while a phone guides, in
-  `sendClusterData` and `NativeCall.sendClusterParser`. Both stay.
+  `sendClusterData` and `NativeCall.sendClusterParser`. Both stay; the car-lanes
+  hook runs inside the `sendClusterData` drop, just before its return.
 
 The EV build is this GPM tree plus `ev/gpm-ev` and
 `ev/tools/patch_gpm_smali.py`, unchanged (`notes/ev-features.md`), so it needs

@@ -8,8 +8,8 @@ import java.util.Map;
  * The cluster message budget: every send to the cluster through the drive replay's spans
  * (DriveReplayTest's harness), by kind, per minute of replayed time, against the build before the
  * lane box sequence (BASELINE, measured with this harness on that build's sources). A kind may
- * send at most 10 % plus 2 a minute more than it did, but for the ceilings in CEILINGS.
- * And no kind sends the same thing twice in a row but for the resends
+ * send at most 10 % plus 2 a minute more than it did, but for the ceilings in CEILINGS, which the
+ * lane box sequence needs. And no kind sends the same thing twice in a row but for the resends
  * named in keepAlive().
  *
  *   java ClusterBudgetTest test/fixtures [--measure]   (--measure: print the counts, check nothing)
@@ -35,14 +35,17 @@ public class ClusterBudgetTest {
     }
 
     /**
-     * Kinds the full bar sends more of, with their own ceiling a minute in
+     * Kinds the lane box sequence and the full bar send more of, with their own ceiling a minute in
      * every span (-1: the 10 % + 2 rule):
      * - updateTBTTrapInfoNew, 120: the bar now empties over the distance at its display's start
      *   (as little as 30 m) instead of a fixed 457 m or 1.77 km, so its 1 % steps, each a trap
      *   frame and at most one a smooth tick, come faster near a turn; measured at most 100 a minute
-     *   (the build before: 72).
+     *   (the build before: 72);
+     * - updateRemainDis, 45: each car junction on the way shows its own distance counting down in
+     *   the car's 50 ft steps (about 18 for a junction from 900 ft) and the box blanks after it;
+     *   measured at most 38 a minute (the build before: 38).
      */
-    static final double[] CEILINGS = {-1, 120, -1, -1, -1};
+    static final double[] CEILINGS = {-1, 120, -1, 45, -1};
 
     /**
      * A span's own ceiling for a kind, over CEILINGS and the rule (-1: none):
@@ -72,7 +75,8 @@ public class ClusterBudgetTest {
      *   cluster's frame fresh as GPM's own updates do);
      * - updateTBTTrapInfoNew: an unchanged bar after TRAP_REFRESH_MS, or at once after the car
      *   navigation's own trap frame, which resets the bar (TurnFormat.onCarTrap);
-     * - any kind across the end of guidance, which resets what was sent.
+     * - any kind across the end of guidance, which resets what was sent (the box and the lanes are
+     *   blanked after it, as GPM's own blank may have gone in between).
      */
     static String keepAlive(int kind, long prevT, long t, DriveReplayTest.Env env) {
         for (long end : env.guidanceEnds) if (end >= prevT && end <= t) return "the end of guidance";
@@ -85,6 +89,8 @@ public class ClusterBudgetTest {
         // A North American unit, as the drives were recorded: GPM's start() gives TurnFormat
         // GPM's exit rule (the car navigation's exit cards)
         com.google.android.projection.sink.navigation.TurnFormat.setExitCards(164);
+        // The lane box is behind its switch (aa_lanes); these tests are about it
+        com.google.android.projection.sink.navigation.LaneLogger.setLaneBoxForTest(Boolean.TRUE);
         File dir = new File(args.length > 0 ? args[0] : "test/fixtures");
         boolean measure = args.length > 1 && "--measure".equals(args[1]);
         Map<String, DriveReplayTest.Section> sections = DriveReplayTest.load(new File(dir, "drive-replay.tsv"));

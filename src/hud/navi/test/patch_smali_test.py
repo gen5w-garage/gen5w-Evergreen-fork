@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Host tests for the navigation app's edits in src/hud/patch_hud_smali.py: every edit on its own
-anchor, refused without it, and both of the base's lane drops kept. The base text is built from
-each edit's own anchor, so no app code is kept here.
+anchor, refused without it; the car-lanes hook inside the app's lane-frame drop (#42), refused
+without it, and both of the base's lane drops kept. The base text is built from each edit's own
+anchor, so no app code is kept here.
 
     python3 src/hud/navi/test/patch_smali_test.py
 """
@@ -22,11 +23,16 @@ EDITS = dict(P.NAVI_EDITS)
 MARKERS = P.APPS["navi"][1]
 WORK = Path(tempfile.mkdtemp(prefix="navi_patch_smali_test."))
 NATIVE_CALL = "com/mnsoft/navi/NativeCall.smali"
+LOGGER = "Lcom/mnsoft/navi/d/LaneLogger;->"
 HEAD = ".class public Lcom/mnsoft/navi/NativeCall;\n.super Ljava/lang/Object;\n\n\n# direct methods\n"
 
 def check(cond, msg):
     if not cond:
         raise SystemExit("FAIL: " + msg)
+
+
+def method(sig, regs, body):
+    return f"{sig}\n    .registers {regs}\n\n{body}"
 
 
 def apply(text, edits):
@@ -39,28 +45,104 @@ def apply(text, edits):
     return path.read_text()[len(HEAD):]
 
 
+def insns(text):
+    return [l.strip() for l in text.splitlines() if l.strip() and not l.strip().startswith("#")]
+
+
+CLUSTER = "com/mnsoft/navi/d/a.smali"
+SEND = ".method public static sendClusterData(I[I[D[Ljava/lang/String;[B)V"
+# sendClusterData's start: under phone guidance (projectionRoute) the base mutes the lane frame
+# (0x17ef) and lets the other frames through its own type checks
+GUIDED = """\
+    invoke-static {}, Lcom/mnsoft/navi/util/NaviConfig;->projectionRoute()Z
+
+    move-result v0
+
+    if-eqz v0, :cond_1f
+
+"""
+DROP = """\
+    const/16 v0, 0x17ef
+
+    if-ne p0, v0, :cond_b
+
+    return-void
+
+    :cond_b
+"""
+REST = """\
+    const/16 v0, 0x1
+
+    if-eq p0, v0, :cond_1f
+
+    :cond_1f
+    return-void
+.end method
+"""
+
+
+def apply_cluster(text, edits):
+    path = WORK / "a.smali"
+    head = ".class public Lcom/mnsoft/navi/d/a;\n.super Ljava/lang/Object;\n\n\n# direct methods\n"
+    path.write_text(head + text)
+    try:
+        P.apply_edits(path, CLUSTER, edits, MARKERS)
+    except SystemExit:
+        return None
+    return path.read_text()[len(head):]
+
+
+def test_lane_hook_in_the_drop():
+    edits = EDITS[CLUSTER]
+    out = apply_cluster(method(SEND, 18, GUIDED + DROP + REST), edits)
+    check(out is not None, "sendClusterData: the edits fit a base that mutes the lane frame")
+    b = insns(out)
+    i = b.index("const/16 v0, 0x17ef")
+    check(b[i + 1:i + 5] == ["if-ne p0, v0, :cond_b",
+                             "invoke-static/range {p4 .. p4}, " + LOGGER + "sendCarLanesFrame([B)V",
+                             "return-void", ":cond_b"],
+          "the lane frame goes to LaneLogger inside the drop, before its return")
+    check(b.index("if-eqz v0, :cond_1f") < i, "only under phone guidance")
+    check(insns(out).count("return-void") == insns(GUIDED + DROP + REST).count("return-void"),
+          "the frame stays muted: no return added or removed")
+    # A base that doesn't mute the lane frame: the hook would be dead or misplaced, so the run stops
+    check(apply_cluster(method(SEND, 18, GUIDED + REST), edits) is None,
+          "sendClusterData: refused when the base doesn't drop the lane frame")
+    print("PASS: the car's lane frame reaches LaneLogger inside the base's lane drop, under phone guidance only.")
+
+
+
 PARSER = ".method public static sendClusterParser([BI)V"
-SEND_DATA = ".method public static sendClusterData(I[I[D[Ljava/lang/String;[B)V"
 NAVI_LOGGER_SRC = HERE.parents[0] / "src/com/mnsoft/navi/d/LaneLogger.java"
+
+
+def body_of(src, name):
+    """The text of LaneLogger's public static void <name>(...) method."""
+    i = src.index("public static void " + name + "(")
+    depth, j = 0, src.index("{", i)
+    for k in range(j, len(src)):
+        depth += {"{": 1, "}": -1}.get(src[k], 0)
+        if depth == 0:
+            return src[j:k + 1]
+    raise SystemExit("FAIL: " + name + " has no end")
 
 
 def test_lane_drops_kept():
     """Issue #42: under phone guidance the car navigation's lane frames never reach the cluster.
     Both of the base's drops stay as they are, and nothing of ours sends a lane frame."""
+    # 1. sendClusterData's drop: covered by test_lane_hook_in_the_drop (the hook is inside it,
+    # before its return-void). What runs there is a static void call that takes no result.
     src = NAVI_LOGGER_SRC.read_text()
-    # 1. sendClusterParser's drop: no edit there, so it stays as it is
+    for name in ("sendCarLanesFrame",):
+        b = body_of(src, name)
+        check(b.lstrip("{").strip().startswith("try {") and "catch (Throwable" in b,
+              f"{name}: all of it inside try/catch Throwable, so the drop's return-void is always reached")
+    check(re.search(r"if \(frame == null \|\| !isCarLanesEnabled\(\)\) return;", body_of(src, "sendCarLanesFrame")),
+          "sendCarLanesFrame: returns at once unless car_lanes is 1 (NaviLoggerTest: nothing for GPM while unset)")
+
+    # 2. sendClusterParser's drop: no edit there, so it stays as it is
     e = [x for x in EDITS[NATIVE_CALL] if x.method == PARSER]
     check(not e, f"sendClusterParser: no edit (found {len(e)})")
-
-    # 2. sendClusterData's drop: the method's only edit is a call at its start that takes no
-    # result, so its drop and return stay as they are
-    for x in EDITS.get("com/mnsoft/navi/d/a.smali", []):
-        if x.method != SEND_DATA:
-            continue
-        added = [l.strip() for l in x.new.replace(x.old or "", "").splitlines() if l.strip()]
-        check(x.old.strip() == ".registers 18" and len(added) == 1
-              and added[0].startswith("invoke-static") and added[0].endswith("->noteClusterData(I[I)V"),
-              f"sendClusterData: only the call at its start (found {added})")
 
     # 3. Nothing of ours sends a lane frame to the cluster: no edit calls updateLaneInfo, and the
     # navigation app's LaneLogger never does
@@ -120,6 +202,7 @@ def test_every_edit_on_its_anchor():
 
 def main():
     test_every_edit_on_its_anchor()
+    test_lane_hook_in_the_drop()
     test_lane_drops_kept()
     print("PASS: navi patch_smali_test.")
 
