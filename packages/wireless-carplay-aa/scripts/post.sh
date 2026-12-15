@@ -54,6 +54,7 @@ echo "$PARTS" > "$PARTS_FILE" || log "WARN: could not record installed parts in 
 adb_net_fix
 log_wifi_client
 trace_setup
+hud_setup
 apps_release
 sync
 ui_status "Installed, restarting"

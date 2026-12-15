@@ -245,4 +245,5 @@ While a route's next destination is a charging stop, GPM publishes what Maps pla
 - It is the route's first destination, whatever its power, not preconditioning's target (which skips chargers of 50 kW and less).
 - The percent is the stop's departure energy against the capacity the model gave Maps.
 - It is written when a shown value changes (100 m, 10 m under 1 km, a minute, a percent) and again every 30 s, so a reader can treat a `u` much older than that as gone. It is empty without a route, when the next destination is no charging stop, and after the session ends.
+- Each text written is also a `chg-next` line in the turn-by-turn log, when that log is on.
 - `NextCharge` holds the logic (pure Java, host-tested in `PrecondTest`); `Precond` feeds it from the same messages as preconditioning.

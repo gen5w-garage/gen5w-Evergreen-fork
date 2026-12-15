@@ -6,6 +6,8 @@ import com.google.android.projection.sink.navigation.TurnFormat;
 import com.hkmc.cluster.NavigationCluster;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.nio.file.Files;
+import java.nio.file.attribute.PosixFilePermissions;
 
 public class LaneLoggerTest {
     private static File sTmp;
@@ -29,6 +31,19 @@ public class LaneLoggerTest {
             System.err.println("FAIL: " + msg + " expected [" + expected + "] got [" + actual + "]");
             System.exit(1);
         }
+    }
+
+    /** A cluster message with a name field, as LaneLogger reads it. */
+    static final class Named {
+        private final String name;
+
+        Named(String name) {
+            this.name = name;
+        }
+    }
+
+    private static String read(File f) throws Exception {
+        return f.exists() ? new String(Files.readAllBytes(f.toPath()), "UTF-8") : "";
     }
 
     private static void write(File f, String text) throws Exception {
@@ -71,12 +86,15 @@ public class LaneLoggerTest {
         sTmp = File.createTempFile("hudtest", "");
         sTmp.delete();
         sTmp.mkdirs();
+        File logs = new File(sTmp, "files/evergreen");
+        LaneLogger.setLogDirForTest(logs);
         try {
             testSwitches();
             testLaneBoxOffAndEndClear();
             testCarLanesEverywhere();
             testCarLanesPicked();
             testPickedLanesThroughBuild();
+            testLaneProbe();
             testTurnGuidance();
             testTurnGuidanceInFrames();
             testRangeVerdictFor();
@@ -97,10 +115,18 @@ public class LaneLoggerTest {
             testNightHoldFirstRead();
             testNightHold();
             testNightTickWithoutSession();
+            testRawManeuver();
             testStepTextRoadFirst();
             testDensity();
+            testLogs(logs);
+            testTurnImages(logs);
+            testGalVersion(logs);
+            testPerfStat(logs);
         } finally {
             props();
+            for (File f : logs.listFiles()) f.delete();
+            logs.delete();
+            new File(sTmp, "files").delete();
             for (File f : sTmp.listFiles()) f.delete();
             sTmp.delete();
         }
@@ -143,6 +169,16 @@ public class LaneLoggerTest {
         assertTrue("car_lanes=0 once the cache runs out: off", !LaneLogger.isCarLanesEnabled());
         props();
         assertTrue("car_lanes unset: off", !LaneLogger.isCarLanesEnabled());
+
+        // The log: tbt_log.
+        props("persist.eg.tbt_log", "1");
+        assertTrue("tbt_log=1: logging", LaneLogger.isEnabled());
+        props("persist.eg.tbt_log", "0");
+        assertTrue("tbt_log=0: not logging", !LaneLogger.isEnabled());
+        props("persist.eg.lane_log", "1");
+        assertTrue("lane_log is not read", !LaneLogger.isEnabled());
+        props();
+        assertTrue("nothing set: not logging", !LaneLogger.isEnabled());
         System.out.println("PASS: switches from persist.eg.*, on only at 1.");
     }
 
@@ -751,6 +787,7 @@ public class LaneLoggerTest {
         byte[] car = carFrame(new int[]{0x05, 0x05}, new int[][]{{0x09, 0x0c}, {0x10, 0x12}});
         TurnFormat.onNextTurn(4, 2, -1);
         TurnFormat.onNextTurnDistance(152, 500000, 6);
+        LaneLogger.logDist(152, 500000, 6);
         LaneLogger.onCarFrameForTest(car);
         LaneLogger.onCarDistForTest(new int[]{450, 3, 0});
         LaneLogger.setNightForTest(1);
@@ -775,6 +812,7 @@ public class LaneLoggerTest {
         // A junction clearly before the turn (the turn 450 m on, its maneuver repeated after the jump):
         // the straight pieces, as before
         TurnFormat.onNextTurnDistance(150, 500000, 6);
+        LaneLogger.logDist(450, 1500000, 6);
         TurnFormat.onNextTurnDistance(450, 1500000, 6);
         TurnFormat.onNextTurn(4, 2, -1);
         byte[] before = LaneLogger.buildLaneFrame("", stock0);
@@ -783,6 +821,7 @@ public class LaneLoggerTest {
 
         // The maneuver changes before its distance: none lit, not the old turn's direction
         TurnFormat.onNextTurn(4, 1, -1);
+        LaneLogger.logDist(140, 450000, 6);
         byte[] pending = LaneLogger.buildLaneFrame("", stock0);
         assertTrue("a new maneuver before its distance: its lanes, none lit", st(pending, 0) == 0x0f && st(pending, 1) == 0x0f);
         TurnFormat.onNextTurnDistance(140, 450000, 6);
@@ -842,6 +881,7 @@ public class LaneLoggerTest {
         TurnFormat.onRawManeuver(24, -1, -1);
         TurnFormat.onNextTurn(8, 2, -1);
         LaneLogger.buildLaneFrame(maps4, stock); // Maps' lanes first, their distance a few ms later
+        LaneLogger.logDist(1760, 1100, 5);
         TurnFormat.onNextTurnDistance(1760, 1100, 5);
         LaneLogger.onCarFrameForTest(car);
         LaneLogger.onCarDistForTest(new int[]{800, 3, 0});
@@ -853,6 +893,7 @@ public class LaneLoggerTest {
 
         // The junction clears: an empty box, the 3D exit stays
         LaneLogger.onCarFrameForTest(new byte[]{(byte) 0xf1, 0});
+        LaneLogger.logDist(1493, 900, 5);
         TurnFormat.onNextTurnDistance(1493, 900, 5);
         TurnFormat.formatTBT(81, 65535, 30.0f, 0.9f, 2, 32);
         assertEquals("the 3D exit", 17, TurnFormat.getTbtDisplayType());
@@ -861,6 +902,7 @@ public class LaneLoggerTest {
         // Another junction 274 m on with the exit at 606 m: its lanes
         LaneLogger.onCarFrameForTest(car);
         LaneLogger.onCarDistForTest(new int[]{900, 3, 0});
+        LaneLogger.logDist(606, 400, 5);
         TurnFormat.onNextTurnDistance(606, 400, 5);
         TurnFormat.formatTBT(81, 65535, 30.0f, 0.4f, 2, 32);
         assertEquals("a junction after the start: still the 3D exit", 17, TurnFormat.getTbtDisplayType());
@@ -869,10 +911,121 @@ public class LaneLoggerTest {
 
         // Cleared, the exit at 0.3 mi: Maps' own lanes
         LaneLogger.onCarFrameForTest(new byte[]{(byte) 0xf1, 0});
+        LaneLogger.logDist(480, 300, 5);
         TurnFormat.onNextTurnDistance(480, 300, 5);
         assertEquals("from 0.3 mi: Maps' 4 lanes", 4, LaneLogger.buildLaneFrame(maps4, stock)[1] & 0xff);
         assertTrue("... not car-all", !LaneLogger.isCarAllActiveForTest());
 
+        TurnFormat.onStatus(0);
+        TurnFormat.setMockNowForTest(null);
+        LaneLogger.setMockNowForTest(null);
+        TurnFormat.setArHudFlagForTest(false);
+        TurnFormat.resetTrapForTest();
+        LaneLogger.resetLaneDedupe();
+        props();
+    }
+
+    /**
+     * The lane probe (debug.eg.lane_probe): unset, nothing changes; set while the box has a
+     * cluster, the box is exactly its frame, uncoloured, whatever the car says; unset again, the
+     * box is built as before.
+     */
+    private static void testLaneProbe() throws Exception {
+        class LaneCluster extends NavigationCluster {
+            int laneCalls = 0;
+            byte[] last = null;
+            @Override public void updateLaneInfo(byte[] f) { laneCalls++; last = f; }
+            @Override public void updateRemainDis(int d, int u, int ten, int tg) {}
+        }
+        assertTrue("lane probe value: empty is off", LaneLogger.parseLaneProbe("") == null && LaneLogger.parseLaneProbe(null) == null);
+        assertTrue("lane probe value: not hex, odd length and one byte are off", LaneLogger.parseLaneProbe("f1zz") == null
+                && LaneLogger.parseLaneProbe("f1010") == null && LaneLogger.parseLaneProbe("f1") == null);
+        assertTrue("lane probe value: another first byte is off", LaneLogger.parseLaneProbe("f20100") == null);
+        assertTrue("lane probe value: nine lanes are off", LaneLogger.parseLaneProbe("f109") == null);
+        StringBuilder longer = new StringBuilder("f101");
+        while (longer.length() < 88) longer.append("00");
+        assertTrue("lane probe value: 44 bytes are off", LaneLogger.parseLaneProbe(longer.toString()) == null);
+        assertTrue("lane probe value: 43 bytes pass", LaneLogger.parseLaneProbe(longer.substring(0, 86)) != null);
+        String v = "f103001501050000000000000000000000000007282901000010";
+        byte[] p = LaneLogger.parseLaneProbe(" " + v.toUpperCase() + " ");
+        assertTrue("lane probe value: 81 bytes", p != null && p.length == 81);
+        assertTrue("lane probe value: count, statuses and pieces in place", (p[1] & 0xff) == 3 && st(p, 0) == 0x15
+                && (p[19] & 0xff) == 0x07 && (p[20] & 0xff) == 0x28 && (p[21] & 0xff) == 0x29 && (p[25] & 0xff) == 0x10 && p[26] == 0);
+
+        byte[] car = carFrame(new int[]{0x01, 0x01, 0x05}, new int[][]{{0x07}, {0x01}, {0x10, 0x12}});
+        byte[] stock0 = new byte[81];
+        stock0[0] = (byte) 0xf1;
+        props("persist.eg.car_lanes", "1", "persist.eg.ar_hud", "1");
+        TurnFormat.setArHudFlagForTest(true);
+        TurnFormat.setArSmoothFlagForTest(false);
+        TurnFormat.resetTrapForTest();
+        LaneLogger.resetLaneDedupe();
+        LaneLogger.stopLaneProbe();
+        LaneLogger.setNightForTest(0);
+        LaneCluster lc = new LaneCluster();
+        TurnFormat.setSmoothHandlerForTest(null, lc);
+        TurnFormat.setMockNowForTest(1000L);
+        LaneLogger.setMockNowForTest(1000L);
+        TurnFormat.onStatus(1);
+        TurnFormat.onNextTurn(8, 2, -1);
+        TurnFormat.onNextTurnDistance(4506, 2800, 5);
+        LaneLogger.logDist(4506, 2800, 5);
+        LaneLogger.buildLaneFrame("", stock0);
+        LaneLogger.onLanesDispatched(lc, false, 2.8f, 2);
+
+        LaneLogger.laneProbe();
+        assertEquals("unset: nothing sent", 0, lc.laneCalls);
+        assertTrue("unset: nothing written back", "".equals(android.os.SystemProperties.get(LaneLogger.LANE_PROBE_SEEN_PROP, "")));
+
+        android.os.SystemProperties.setForTest(LaneLogger.LANE_PROBE_PROP, v);
+        LaneLogger.laneProbe();
+        assertEquals("set: sent at once", 1, lc.laneCalls);
+        assertTrue("set: exactly the frame, white left white in daylight", lc.last != null && lc.last.length == 81
+                && java.util.Arrays.equals(lc.last, p));
+        assertTrue("set: written back", v.equals(android.os.SystemProperties.get(LaneLogger.LANE_PROBE_SEEN_PROP, "")));
+        LaneLogger.laneProbe();
+        assertEquals("unchanged: not sent again", 1, lc.laneCalls);
+
+        // The car's own lanes arrive: the probe's frame stays
+        LaneLogger.setMockNowForTest(2500L);
+        LaneLogger.onCarFrameForTest(car);
+        LaneLogger.onCarDistForTest(new int[]{600, 3, 0});
+        LaneLogger.refreshCarAllLanesForTest();
+        assertEquals("the car's lanes during a probe: nothing sent", 1, lc.laneCalls);
+        LaneLogger.buildLaneFrame("", stock0);
+        LaneLogger.sendLanes(null, lc, "", stock0, 2.8f, 2);
+        assertEquals("the phone's lane message during a probe: the same frame isn't sent again", 1, lc.laneCalls);
+
+        android.os.SystemProperties.setForTest(LaneLogger.LANE_PROBE_PROP, "f1020001010000000000000000000000000000010000030000");
+        LaneLogger.laneProbe();
+        assertEquals("changed: sent", 2, lc.laneCalls);
+        assertTrue("changed: two lanes", (lc.last[1] & 0xff) == 2 && (lc.last[22] & 0xff) == 0x03);
+
+        android.os.SystemProperties.setForTest(LaneLogger.LANE_PROBE_PROP, "lanes");
+        LaneLogger.laneProbe();
+        assertTrue("refused: written back as off", "off".equals(android.os.SystemProperties.get(LaneLogger.LANE_PROBE_SEEN_PROP, "")));
+        assertEquals("refused: the box is the car's lanes again", 3, lc.last[1] & 0xff);
+        assertTrue("refused: built as ever (straight on blue in daylight, the left grey)", st(lc.last, 0) == 0x03 && st(lc.last, 1) == 0x02);
+
+        android.os.SystemProperties.setForTest(LaneLogger.LANE_PROBE_PROP, v);
+        LaneLogger.laneProbe();
+        assertTrue("set again: the frame", java.util.Arrays.equals(lc.last, p));
+        // Moving: the probe reads as unset, the car's lanes are back; stopped, the probe again
+        TurnFormat.onVehicleSpeed(30, true);
+        LaneLogger.laneProbe();
+        assertTrue("moving: nothing written back", "".equals(android.os.SystemProperties.get(LaneLogger.LANE_PROBE_SEEN_PROP, "")));
+        assertTrue("moving: the car's lanes", (lc.last[1] & 0xff) == 3);
+        TurnFormat.onVehicleSpeed(0, true);
+        LaneLogger.laneProbe();
+        assertTrue("stopped: the probe's frame again", java.util.Arrays.equals(lc.last, p));
+        TurnFormat.onVehicleSpeed(0, false);
+        android.os.SystemProperties.setForTest(LaneLogger.LANE_PROBE_PROP, "");
+        LaneLogger.laneProbe();
+        assertTrue("unset: nothing written back", "".equals(android.os.SystemProperties.get(LaneLogger.LANE_PROBE_SEEN_PROP, "")));
+        assertTrue("unset: the car's lanes again", (lc.last[1] & 0xff) == 3 && st(lc.last, 1) == 0x02);
+
+        LaneLogger.stopLaneProbe();
+        LaneLogger.setNightForTest(-1);
         TurnFormat.onStatus(0);
         TurnFormat.setMockNowForTest(null);
         LaneLogger.setMockNowForTest(null);
@@ -924,10 +1077,12 @@ public class LaneLoggerTest {
             LaneLogger.setMockNowForTest(1000L);
             TurnFormat.onStatus(1);
             TurnFormat.onNextTurn(8, 2, -1);
+            LaneLogger.logDist(483, 300, 4);
             TurnFormat.onNextTurnDistance(483, 300, 4);
             TurnFormat.formatTBT(81, 65535, 30.0f, 0.3f, 2, 32);
             LaneLogger.onNavDump("S 14 " + step[0]);
             LaneLogger.buildLaneFrame(laneHex, stock0);
+            LaneLogger.logDist(300, 200, 4);
             TurnFormat.onNextTurnDistance(300, 200, 4);
             LaneLogger.onCarFrameForTest(car);
             LaneLogger.onCarDistForTest(new int[]{850, 3, 0});
@@ -1087,6 +1242,7 @@ public class LaneLoggerTest {
         stock0[0] = (byte) 0xf1;
         TurnFormat.setMockNowForTest(1000L);
         LaneLogger.setMockNowForTest(1000L);
+        LaneLogger.logDist(1000, 1000, 3);
         LaneLogger.onCarFrameForTest(car);
         LaneLogger.onCarDistForTest(new int[]{500, 3, 0});
         byte[] built = LaneLogger.buildLaneFrame("", stock0);
@@ -1185,6 +1341,7 @@ public class LaneLoggerTest {
         TurnFormat.onStatus(1);
         TurnFormat.onNextTurn(8, 2, -1);
         LaneLogger.buildLaneFrame(google5, stock0); // the new lanes wait for their distance
+        LaneLogger.logDist(2687, 1700, 4);
         TurnFormat.onNextTurnDistance(2687, 1700, 4);
         byte[] far = LaneLogger.buildLaneFrame(google5, stock0);
         assertEquals("Google's lanes 2.7 km before the exit, no car junction: an empty box", 0, far[1] & 0xff);
@@ -1221,6 +1378,7 @@ public class LaneLoggerTest {
 
         // The car clears it: the box empties
         LaneLogger.onCarFrameForTest(clear);
+        LaneLogger.logDist(2400, 1500, 4);
         TurnFormat.onNextTurnDistance(2400, 1500, 4);
         byte[] after = LaneLogger.buildLaneFrame(google5, stock0);
         assertEquals("cleared: an empty box", 0, after[1] & 0xff);
@@ -1228,6 +1386,7 @@ public class LaneLoggerTest {
         assertEquals("cleared: a blank distance", 65535, rc.dist);
 
         // From 0.3 mi (483 m): Google's lanes with the card's distance (an exit: no stop-line offset)
+        LaneLogger.logDist(483, 300, 4);
         TurnFormat.onNextTurnDistance(483, 300, 4);
         TurnFormat.formatTBT(81, 65535, 30.0f, 0.3f, 2, 32);
         byte[] due = LaneLogger.buildLaneFrame(google5, stock0);
@@ -1235,9 +1394,11 @@ public class LaneLoggerTest {
         LaneLogger.onDistanceChanged(rc, 0.3f, 2);
         assertTrue("the box shows the card's distance (0.3 mi)", rc.dist == 0 && rc.unit == 2 && rc.tenths == 3);
         assertTrue("... the same as the card", TurnFormat.getTbtDistance() == 0.3f && TurnFormat.getTbtScale() == 2);
+        LaneLogger.logDist(520, 300, 4);
         TurnFormat.onNextTurnDistance(520, 300, 4);
         assertTrue("a distance stepping back past 483 m (520 m, within its margin): they stay",
                 (LaneLogger.buildLaneFrame(google5, stock0)[1] & 0xff) == 5);
+        LaneLogger.logDist(450, 300, 4);
         TurnFormat.onNextTurnDistance(450, 300, 4);
 
         // The car's junction at the turn (300 m vs 259 m): the car's pieces coloured by Google's highlights
@@ -1245,6 +1406,7 @@ public class LaneLoggerTest {
         LaneLogger.onNavDump("S 14 " + step);
         byte[] carSr = carFrame(new int[]{0x01, 0x05}, new int[][]{{0x01}, {0x10, 0x13}});
         LaneLogger.buildLaneFrame("0201010000010010130000", stock0);
+        LaneLogger.logDist(300, 200, 4);
         TurnFormat.onNextTurnDistance(300, 200, 4);
         LaneLogger.onCarFrameForTest(carSr);
         LaneLogger.onCarDistForTest(new int[]{850, 3, 0});
@@ -1257,6 +1419,7 @@ public class LaneLoggerTest {
         assertTrue("the box shows the card's distance (0.2 mi), not the junction's 850 ft", rc.dist == 0 && rc.unit == 2 && rc.tenths == 2);
 
         // The verdict holds while the distances drift apart
+        LaneLogger.logDist(150, 500, 6);
         TurnFormat.onNextTurnDistance(150, 500, 6);
         LaneLogger.onCarDistForTest(new int[]{150, 3, 0}); // 46 m: 104 m apart, outside 25 % of 150 m
         assertEquals("the verdict holds", LaneLogger.VERDICT_TURN, LaneLogger.junctionVerdictForTest());
@@ -1273,6 +1436,7 @@ public class LaneLoggerTest {
             props("persist.eg.car_lanes", "1", "persist.eg.ar_hud", "1", off[0], off[1]);
             LaneLogger.setMockNowForTest(10000L);
             TurnFormat.onNextTurn(8, 1, -1);
+            LaneLogger.logDist(2000, 1200, 4);
             TurnFormat.onNextTurnDistance(2000, 1200, 4);
             TurnFormat.onNextTurn(8, 1, -1); // the maneuver its distance is for (the app repeats it)
             LaneLogger.onCarFrameForTest(clear);
@@ -1280,6 +1444,7 @@ public class LaneLoggerTest {
             LaneLogger.onCarDistForTest(new int[]{850, 3, 0});
             assertEquals(off[0] + "=0: the junction is before the turn", LaneLogger.VERDICT_BEFORE, LaneLogger.junctionVerdictForTest());
             assertEquals(off[0] + "=0, a junction before the turn: an empty box", 0, LaneLogger.buildLaneFrame(google5, stock0)[1] & 0xff);
+            LaneLogger.logDist(400, 200, 4);
             TurnFormat.onNextTurnDistance(400, 200, 4);
             assertEquals(off[0] + "=0, within 0.3 mi: Google's lanes", 5, LaneLogger.buildLaneFrame(google5, stock0)[1] & 0xff);
         }
@@ -1427,6 +1592,7 @@ public class LaneLoggerTest {
     /** A turn (as the app sends it: the maneuver, its distance, the maneuver again). */
     private static void turn(int event, int side, int meters) {
         TurnFormat.onNextTurn(event, side, -1);
+        LaneLogger.logDist(meters, meters, 0);
         TurnFormat.onNextTurnDistance(meters, meters, 0);
         TurnFormat.onNextTurn(event, side, -1);
     }
@@ -1500,6 +1666,7 @@ public class LaneLoggerTest {
             assertEquals(n + ", ABRP: unsure on ranges too", LaneLogger.VERDICT_UNSURE, LaneLogger.rangeVerdictForTest());
             // the app's next reading agrees with the car's older one (170 m vs 137 m): on two points
             // unsure holds for the junction and the maneuver, as junctionVerdict's does
+            LaneLogger.logDist(170, 170, 0);
             TurnFormat.onNextTurnDistance(170, 170, 0);
             assertEquals(n + ", ABRP: unsure on two points holds", LaneLogger.VERDICT_UNSURE, LaneLogger.rangeVerdictForTest());
             byte[] unsure = LaneLogger.buildLaneFrame("", stock0);
@@ -1535,10 +1702,12 @@ public class LaneLoggerTest {
             // An app in tenths (0.2 mi: 161-483 m) against the car's junction at 137 m: unsure, taken
             // again once the app's distance is exact (152 m): the turn
             TurnFormat.onNextTurn(5, 2, -1);
+            LaneLogger.logDist(322, 200, 4);
             TurnFormat.onNextTurnDistance(322, 200, 4);
             TurnFormat.onNextTurn(5, 2, -1);
             junction(carLr, 450);
             assertEquals(n + ", tenths: unsure", LaneLogger.VERDICT_UNSURE, LaneLogger.rangeVerdictForTest());
+            LaneLogger.logDist(152, 500, 6);
             TurnFormat.onNextTurnDistance(152, 500, 6);
             assertEquals(n + ", tenths, then 500 ft: unsure on a range is taken again", LaneLogger.VERDICT_TURN, LaneLogger.rangeVerdictForTest());
         }
@@ -1588,6 +1757,7 @@ public class LaneLoggerTest {
         TurnFormat.onStatus(1);
         TurnFormat.onNextTurn(4, 2, 90);
         TurnFormat.onNextTurnDistance(91, 300000, 6);
+        LaneLogger.logDist(91, 300000, 6);
         LaneLogger.onCarFrameForTest(car);
         LaneLogger.onCarDistForTest(new int[]{250, 3, 0}); // 76 m -> 250 ft
         byte[] sameFrame = LaneLogger.buildLaneFrame("", stock0);
@@ -1604,6 +1774,7 @@ public class LaneLoggerTest {
         TurnFormat.setMockNowForTest(3000L);
         LaneLogger.setMockNowForTest(3000L);
         TurnFormat.onNextTurnDistance(25, 82000, 6);
+        LaneLogger.logDist(25, 82000, 6);
         LaneLogger.onCarDistForTest(new int[]{100, 3, 0});
         LaneLogger.buildLaneFrame("", stock0);
         LaneLogger.onLanesDispatched(rc, true, 100.0f, 3);
@@ -1621,6 +1792,7 @@ public class LaneLoggerTest {
         LaneLogger.setMockNowForTest(5000L);
         TurnFormat.onNextTurn(19, 2, 0);
         TurnFormat.onNextTurnDistance(2575, 1600, 4);
+        LaneLogger.logDist(2575, 1600, 4);
         LaneLogger.onCarDistForTest(new int[]{850, 3, 0}); // 259 m -> 850 ft
         byte[] earlier = LaneLogger.buildLaneFrame("", stock0);
         assertTrue("earlier straight-through junction active", LaneLogger.hasLanes(earlier));
@@ -1636,7 +1808,9 @@ public class LaneLoggerTest {
         LaneLogger.onCarFrameForTest(new byte[]{(byte) 0xf1, 0}); // clear car lanes
         TurnFormat.onNextTurn(4, 2, 90);
         TurnFormat.onNextTurnDistance(91, 300000, 6); // 91 - 28 = 63 m -> 200 ft
+        LaneLogger.logDist(91, 300000, 6);
         LaneLogger.buildLaneFrame(google5, stock0);
+        LaneLogger.logDist(91, 300000, 6);
         byte[] gFrame = LaneLogger.buildLaneFrame(google5, stock0);
         assertTrue("mode=google active", LaneLogger.hasLanes(gFrame) && !LaneLogger.isCarAllActiveForTest());
         LaneLogger.onLanesDispatched(rc, true, 300.0f, 3);
@@ -1785,6 +1959,7 @@ public class LaneLoggerTest {
         TurnFormat.onStatus(1);
         TurnFormat.onNextTurn(8, 2, -1);
         TurnFormat.onNextTurnDistance(4506, 2800, 5);
+        LaneLogger.logDist(4506, 2800, 5);
         LaneLogger.buildLaneFrame("", stock0);
         LaneLogger.onLanesDispatched(c, false, 2.8f, 2);
         LaneLogger.setMockNowForTest(t + 1500L);
@@ -1834,6 +2009,7 @@ public class LaneLoggerTest {
         TurnFormat.onStatus(1);
         TurnFormat.onNextTurn(8, 2, -1);
         TurnFormat.onNextTurnDistance(4506, 2800, 5); // 2.8 mi
+        LaneLogger.logDist(4506, 2800, 5);
         byte[] init = LaneLogger.buildLaneFrame("", stock0);
         assertTrue("initial empty frame has no lanes", !LaneLogger.hasLanes(init));
         assertTrue("initial empty frame passes dedupe", LaneLogger.shouldSendFrame(init));
@@ -1878,6 +2054,7 @@ public class LaneLoggerTest {
         TurnFormat.onNextTurnDistance(2687, 1700, 5);
         TurnFormat.onNextTurn(8, 2, -1);
         LaneLogger.sendLanes(null, lc, google5, stock0, 1.7f, 2); // new lanes, their distance to come
+        LaneLogger.logDist(2687, 2687, 0);
         LaneLogger.sendLanes(null, lc, google5, stock0, 1.7f, 2);
         assertEquals("Maps 2.7 km before the exit: no lanes sent", 2, lc.laneCalls);
         assertEquals("... the box blank", 65535, lc.dist);
@@ -2180,6 +2357,27 @@ public class LaneLoggerTest {
         s.light(10302000L, true);
         LaneLogger.nightRecheck();
         assertTrue("switched off: the light's day, and nothing sent", !s.night && s.sent == 0);
+
+        // The log names what decided
+        File log = new File(sTmp, "files/evergreen/evergreen_tbt_aa.log");
+        props("persist.eg.night_hold", "1", "persist.eg.tbt_log", "1");
+        Thread.sleep(2500);
+        int from = log.exists() ? read(log).length() : 0;
+        s = themeSensors(10400000L, SUN, DAY);
+        s.light(10401000L, false);
+        theme(SUN, NIGHT);
+        LaneLogger.nightRecheck();
+        Thread.sleep(2500);
+        String text = read(log);
+        text = text.length() >= from ? text.substring(from) : text;
+        StringBuilder seen = new StringBuilder();
+        for (String l : text.split("\n")) {
+            int i = l.indexOf("\tgpm-night-source\t");
+            if (i >= 0) seen.append(l.substring(i + 18)).append('|');
+        }
+        assertEquals("the source and the night, each change",
+                "light\treported=day\tlight=day\tdim=0|theme\treported=day\tlight=night\tdim=0|"
+                        + "theme\treported=night\tlight=night\tdim=0|", seen.toString());
         props("persist.eg.night_hold", "1");
         LaneLogger.resetNightForTest();
     }
@@ -2356,6 +2554,15 @@ public class LaneLoggerTest {
         assertTrue("unknown sensors: night at once", LaneLogger.nightFor(other, 0, true));
 
         testNightTheme();
+
+        // The log says what was withheld and when it ended
+        props("persist.eg.night_hold", "1", "persist.eg.tbt_log", "1");
+        s = daySensors(9400000L);
+        LaneLogger.setInSessionForTest(Boolean.TRUE);
+        s.light(9401000L, false);
+        s.light(9405000L, true);
+        s.light(9500000L, false);
+        ticks(9501000L, 9515000L);
         props();
         LaneLogger.resetNightForTest();
         LaneLogger.setMockNowForTest(null);
@@ -2388,6 +2595,7 @@ public class LaneLoggerTest {
         LaneLogger.setNightForTest(0);
         String google5 = "050101000001010000010100000202000002020000";
         LaneLogger.buildLaneFrame(google5, stock0);
+        LaneLogger.logDist(2687, 2687, 0);
         LaneLogger.onCarFrameForTest(carFrame(new int[]{0x01, 0x01, 0x05}, new int[][]{{0x07}, {0x01}, {0x10, 0x12}}));
         LaneLogger.onCarDistForTest(new int[]{850, 3, 0});
         byte[] junction = LaneLogger.buildLaneFrame(google5, stock0);
@@ -2401,6 +2609,27 @@ public class LaneLoggerTest {
         props();
     }
 
+
+    private static void testRawManeuver() {
+        // A step (field 1) holding a maneuver (field 1): type 34 (roundabout, exit number and angle),
+        // exit 2, angle 225; and one lane (field 3) with one straight direction
+        String hex = "0a0f" + "0a07" + "0822" + "1002" + "18e101" + "1a04" + "0a020801";
+        LaneLogger.onNavDump("S 17 " + hex);
+        assertTrue("raw maneuver: type, exit, angle, lanes (" + LaneLogger.getLastRawManeuverForTest() + ")",
+                "34\t2\t225\tlanes=1".equals(LaneLogger.getLastRawManeuverForTest()));
+        // Without a maneuver: -1 for each
+        LaneLogger.onNavDump("S 6 " + "0a04" + "1a020a00");
+        assertTrue("raw maneuver absent: -1 (" + LaneLogger.getLastRawManeuverForTest() + ")",
+                "-1\t-1\t-1\tlanes=1".equals(LaneLogger.getLastRawManeuverForTest()));
+        // A keep right (type 4) whose one lane lights only its slight right: logged as such
+        LaneLogger.onNavDump("S 14 " + "0a0c" + "0a020804" + "1a060a0408031001");
+        assertTrue("keep right, only a slight arrow lit: slight=1 (" + LaneLogger.getLastRawManeuverForTest() + ")",
+                "4\t-1\t-1\tlanes=1\tslight=1".equals(LaneLogger.getLastRawManeuverForTest()));
+        // ... and with its straight arrow lit: not
+        LaneLogger.onNavDump("S 14 " + "0a0c" + "0a020804" + "1a060a0408011001");
+        assertTrue("keep right, a straight arrow lit: no slight (" + LaneLogger.getLastRawManeuverForTest() + ")",
+                "4\t-1\t-1\tlanes=1".equals(LaneLogger.getLastRawManeuverForTest()));
+    }
 
     /** A length-delimited protobuf field: its tag, length and bytes. */
     private static byte[] pbField(int fn, byte[] payload) {
@@ -2499,5 +2728,278 @@ public class LaneLoggerTest {
         props();
         assertEquals("nothing set: the car's own", 240, LaneLogger.overrideDensity(1920, 720, 240));
         System.out.println("PASS: AA density from persist.eg.aa_dpi.");
+    }
+
+    /**
+     * The perf-stat line: the box's rebuilds (calls, builds, their time), waits for the verdict's
+     * lock, and the sends to the cluster by kind, counted where they happen and written by the
+     * logger thread once a minute, only while guidance is active, the counts then back to 0.
+     */
+    private static void testPerfStat(File logs) throws Exception {
+        class Cluster extends NavigationCluster {
+            @Override public void updateLaneInfo(byte[] f) {}
+            @Override public void updateRemainDis(int d, int u, int t, int g) {}
+            @Override public void updateTBTSubInfo2C(int d1, int t1, int u1, int d2, int t2, int u2, int d3, int t3, int u3) {}
+        }
+        File log = new File(logs, "evergreen_tbt_aa.log");
+        laneSetup(70000L);
+        LaneLogger.perfStatForTest(); // from 0
+        Cluster c = new Cluster();
+        byte[] stock0 = new byte[81];
+        stock0[0] = (byte) 0xf1;
+        turn(4, 2, 300);
+        LaneLogger.buildLaneFrame("0101010000", stock0);
+        LaneLogger.onDistanceChanged(c, 0.2f, 2); // a rebuild: the app's lanes and the box
+        LaneLogger.onDistanceChanged(c, 0.2f, 2); // nothing changed: no build
+        LaneLogger.sendHudDistIfChanged(c, 0.2f, 2);
+        LaneLogger.logClusterCrossroadName(null);
+        String line = LaneLogger.perfStatForTest();
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                "^box=(\\d+)\tbuilds=(\\d+)\tbox-us=(\\d+)\tbox-max-us=(\\d+)\tlock-waits=(\\d+)\tlock-max-us=(\\d+)\t"
+                + "sends=tbt:(\\d+),trap:(\\d+),lanes:(\\d+),remain:(\\d+),hud:(\\d+),gpm-sub:(\\d+),gpm-crossroad:(\\d+),gpm-turnlist:(\\d+),gpm-lanes:(\\d+)$").matcher(line);
+        assertTrue("perf-stat: its fields (" + line + ")", m.find());
+        assertEquals("perf-stat: two box rebuilds", 2, Integer.parseInt(m.group(1)));
+        assertEquals("perf-stat: one of them built", 1, Integer.parseInt(m.group(2)));
+        assertTrue("perf-stat: their time, the longest no more than all", Long.parseLong(m.group(4)) <= Long.parseLong(m.group(3)));
+        assertEquals("perf-stat: one lane frame sent", 1, Integer.parseInt(m.group(9)));
+        assertEquals("perf-stat: one box distance sent", 1, Integer.parseInt(m.group(10)));
+        assertEquals("perf-stat: one HUD distance sent", 1, Integer.parseInt(m.group(11)));
+        assertEquals("perf-stat: GPM's own crossroad name counted", 1, Integer.parseInt(m.group(13)));
+        assertTrue("perf-stat: read, then back to 0", LaneLogger.perfStatForTest().startsWith("box=0\tbuilds=0\t"));
+
+        // Written by the logger thread while guidance is active, and not otherwise
+        props("persist.eg.tbt_log", "1", "persist.eg.car_lanes", "1", "persist.eg.ar_hud", "1");
+        log.delete();
+        Thread.sleep(2500); // the logger looks for a removed log once a second; until then a line goes to the old one
+        LaneLogger.onDistanceChanged(c, 0.2f, 2);
+        LaneLogger.perfTickForTest();
+        Thread.sleep(2500);
+        String text = read(log);
+        assertTrue("perf-stat written while guidance is active", text.contains("\tperf-stat\tbox=1\tbuilds="));
+        TurnFormat.onStatus(0);
+        LaneLogger.perfTickForTest();
+        Thread.sleep(2500);
+        assertEquals("not written without guidance", 1, read(log).split("\tperf-stat\t").length - 1);
+        laneTeardown();
+        System.out.println("PASS: perf-stat: the box's rebuilds and the cluster sends, once a minute while guidance is active.");
+    }
+
+    private static void testTurnImages(File logs) throws Exception {
+        File log = new File(logs, "evergreen_tbt_aa.log");
+        log.delete();
+        Thread.sleep(2500);
+        props("persist.eg.tbt_log", "1");
+        assertTrue("nav_image unset: symbols, as GPM asks", !LaneLogger.navImageMode());
+        props("persist.eg.tbt_log", "1", "debug.eg.nav_image", "1");
+        assertTrue("nav_image=1: turn pictures", LaneLogger.navImageMode());
+        byte[] png = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 1, 2, 3};
+        byte[] other = {7, 7, 7};
+        java.util.zip.CRC32 c = new java.util.zip.CRC32();
+        c.update(png, 0, png.length);
+        String crc = String.format("%08x", c.getValue());
+        LaneLogger.logRawTurn("Main Street", 1, 13, png, 3, 270);
+        LaneLogger.logRawTurn("Main Street", 1, 13, png, 3, 270);
+        LaneLogger.logRawTurn("Main Street", 2, 4, other, -1, -1);
+        Thread.sleep(2500);
+        String text = read(log);
+        assertTrue("the setup's choice logged", text.contains("\tnav-cluster-type\tENUM\n") && text.contains("\tnav-cluster-type\tIMAGE\n"));
+        String first = "turnimg-001-e13-s1-n3-a270-" + crc + ".png";
+        assertTrue("a new picture: its length, CRC and file on the turn's line",
+                text.contains("\traw-turn\t<11 chars>\t1\t13\t11\t3\t270\t" + crc + "\t" + first + "\n"));
+        assertTrue("the same picture again: its CRC only", text.contains("\t11\t3\t270\t" + crc + "\n"));
+        File f = new File(logs, first);
+        assertTrue("the picture kept beside the log, as sent", f.exists() && java.util.Arrays.equals(Files.readAllBytes(f.toPath()), png));
+        int kept = 0;
+        for (File x : logs.listFiles()) if (x.getName().startsWith("turnimg-")) kept++;
+        assertEquals("a repeat is not kept twice; a picture that is not a PNG is kept as .bin", 2, kept);
+        assertTrue("not a PNG: .bin", new File(logs, "turnimg-002-e4-s2-n-1-a-1-" + String.format("%08x", crc32(other)) + ".bin").exists());
+        LaneLogger.logRawTurn("Main Street", 1, 4, null, -1, -1);
+        Thread.sleep(2500);
+        assertTrue("the log goes on after the pictures are kept", read(log).contains("\traw-turn\t<11 chars>\t1\t4\t0\t-1\t-1\n"));
+        for (File x : logs.listFiles()) if (x.getName().startsWith("turnimg-")) x.delete();
+        System.out.println("PASS: turn pictures: asked for only with nav_image=1; each new one kept beside the log, named by its turn and CRC.");
+    }
+
+    private static void testGalVersion(File logs) throws Exception {
+        assertTrue("unset, blank, junk or below 1.6: the library's own", LaneLogger.galVersion(null) == null
+                && LaneLogger.galVersion("") == null && LaneLogger.galVersion("7") == null && LaneLogger.galVersion("7.") == null
+                && LaneLogger.galVersion("x7.0") == null && LaneLogger.galVersion("7.0.1") == null
+                && LaneLogger.galVersion("1.5") == null && LaneLogger.galVersion("0.9") == null
+                && LaneLogger.galVersion("100.0") == null && LaneLogger.galVersion("7.100") == null
+                && LaneLogger.galVersion("-1.6") == null);
+        assertTrue("M.m read as major, minor", java.util.Arrays.equals(LaneLogger.galVersion("7.0"), new int[]{7, 0})
+                && java.util.Arrays.equals(LaneLogger.galVersion(" 5.1 "), new int[]{5, 1})
+                && java.util.Arrays.equals(LaneLogger.galVersion("1.6"), new int[]{1, 6})
+                && java.util.Arrays.equals(LaneLogger.galVersion("99.99"), new int[]{99, 99}));
+
+        File log = new File(logs, "evergreen_tbt_aa.log");
+        File dir = new File(logs, "gal-version-test");
+        File f = new File(dir, "gal-version");
+        LaneLogger.setGalVersionFileForTest(f);
+        try {
+            props("persist.eg.tbt_log", "1", "debug.eg.gal_version", "7.0");
+            LaneLogger.galVersionForSession();
+            assertTrue("set: the folder made and the file written, major then minor",
+                    f.exists() && java.util.Arrays.equals(Files.readAllBytes(f.toPath()), new byte[]{7, 0}));
+            props("persist.eg.tbt_log", "1", "debug.eg.gal_version", "5.1");
+            LaneLogger.galVersionForSession();
+            assertTrue("set again: rewritten", java.util.Arrays.equals(Files.readAllBytes(f.toPath()), new byte[]{5, 1}));
+            props("persist.eg.tbt_log", "1", "debug.eg.gal_version", "junk");
+            LaneLogger.galVersionForSession();
+            assertTrue("not a version: the file removed", !f.exists());
+            props("persist.eg.tbt_log", "1", "debug.eg.gal_version", "6.1");
+            LaneLogger.galVersionForSession();
+            props("persist.eg.tbt_log", "1");
+            LaneLogger.galVersionForSession();
+            assertTrue("cleared: the file removed", !f.exists());
+            LaneLogger.galVersionForSession();
+            assertTrue("cleared, no file: none made", !f.exists());
+            props("persist.eg.tbt_log", "1", "persist.eg.gal_version", "5.1");
+            LaneLogger.galVersionForSession();
+            assertTrue("the persistent one alone: written", java.util.Arrays.equals(Files.readAllBytes(f.toPath()), new byte[]{5, 1}));
+            props("persist.eg.tbt_log", "1", "persist.eg.gal_version", "5.1", "debug.eg.gal_version", "7.0");
+            LaneLogger.galVersionForSession();
+            assertTrue("both: the one a restart clears comes first", java.util.Arrays.equals(Files.readAllBytes(f.toPath()), new byte[]{7, 0}));
+            props("persist.eg.tbt_log", "1", "persist.eg.gal_version", "5.1", "debug.eg.gal_version", "1.6");
+            LaneLogger.galVersionForSession();
+            assertTrue("1.6 until a restart over a persistent 5.1: 1.6 asked", java.util.Arrays.equals(Files.readAllBytes(f.toPath()), new byte[]{1, 6}));
+            props("persist.eg.tbt_log", "1", "persist.eg.gal_version", "5.1", "debug.eg.gal_version", "junk");
+            LaneLogger.galVersionForSession();
+            assertTrue("junk until a restart over a persistent 5.1: the library's own", !f.exists());
+            props("persist.eg.tbt_log", "1", "persist.eg.gal_version", "junk");
+            LaneLogger.galVersionForSession();
+            assertTrue("a persistent one that is not a version: the library's own", !f.exists());
+            props("debug.eg.gal_version", "7.0");
+            LaneLogger.galVersionForSession();
+            assertTrue("written with the log off too", f.exists());
+            props("persist.eg.tbt_log", "1");
+            LaneLogger.galVersionForSession();
+            Thread.sleep(2500);
+            String text = read(log);
+            StringBuilder seen = new StringBuilder();
+            for (String l : text.split("\n")) if (l.contains("\tgal-version\t")) seen.append(l.substring(l.indexOf("\tgal-version\t") + 13)).append(' ');
+            assertTrue("each session's choice logged while the log is on, in order: " + seen,
+                    seen.toString().equals("7.0 5.1 1.6 6.1 1.6 1.6 5.1 7.0 1.6 1.6 1.6 1.6 "));
+        } finally {
+            f.delete();
+            dir.delete();
+            props();
+        }
+        System.out.println("PASS: gal_version: M.m from 1.6 up written for the library at each session start; otherwise no file.");
+    }
+
+    private static long crc32(byte[] b) {
+        java.util.zip.CRC32 c = new java.util.zip.CRC32();
+        c.update(b, 0, b.length);
+        return c.getValue();
+    }
+
+    private static void testLogs(File logs) throws Exception {
+        File log = new File(logs, "evergreen_tbt_aa.log");
+        props("persist.eg.tbt_log", "1");
+        LaneLogger.logRawTurn("Main Street", 1, 2, null, 3, 90);
+        LaneLogger.logAhead(0, "Rue \u00c9t\u00e9", 1, 2, 0);
+        LaneLogger.logClusterCrossroadName(new Named("Elm & 5th"));
+        LaneLogger.logClusterDestName(new Named("Home"));
+        LaneLogger.logRawDist(120, 9, 120000, 1);
+        LaneLogger.logClusterTurnListNew("Elm".getBytes("UTF-8"));
+        // A turn frame: where its side roads came from as its last field, on the frames that have one
+        LaneLogger.logClusterTbtInfo(13, 2065, 90.0f, 0.2f, 0, 0, 2, 7, 0, 0, "lanes");
+        LaneLogger.logClusterTbtInfo(13, 5, 45.0f, 0.1f, 0, 0, 2, 3, 0, 1, "fixed");
+        LaneLogger.logClusterTbtInfo(31, 0, 180.0f, 0.3f, 0, 0, 2, 9, 0);
+        Thread.sleep(2500);
+        String text = read(log);
+        assertTrue("log: a frame's side roads from the lanes", text.contains("\tcluster-TBTInfo\t13\t2065\t90.0\t0.2\t0\t0\t2\t7\t0\tside=lanes\n"));
+        assertTrue("log: ... after smooth=1", text.contains("\tcluster-TBTInfo\t13\t5\t45.0\t0.1\t0\t0\t2\t3\t0\tsmooth=1\tside=fixed\n"));
+        assertTrue("log: no side field without a source", text.contains("\tcluster-TBTInfo\t31\t0\t180.0\t0.3\t0\t0\t2\t9\t0\n"));
+        // ... as the turn view sends it: a right turn whose lanes point straight and right, side_roads=lanes
+        props("persist.eg.tbt_log", "1", "persist.eg.ar_hud", "1", "persist.eg.side_roads", "lanes");
+        TurnFormat.onStatus(1);
+        LaneLogger.onNavDump("S 20 " + "0a12" + "0a020808" + "1a040a020801" + "1a060a0408051001");
+        TurnFormat.onNextTurn(4, 2, -1);
+        TurnFormat.onNextTurnDistance(300, 300, 0);
+        TurnFormat.formatTBT(67, 65535, 90.0f, 300, 0, 0, 0, 32);
+        TurnFormat.sendTBT(new com.hkmc.cluster.NavigationCluster(), TurnFormat.getTbtDisplayType(), TurnFormat.getTbtSideStreet(),
+                TurnFormat.getTbtDirection(), TurnFormat.getTbtDistance(), 0, TurnFormat.getTbtCombi(), TurnFormat.getTbtScale(),
+                TurnFormat.getTbtBar(), TurnFormat.getTbtBarErr());
+        TurnFormat.onStatus(0);
+        Thread.sleep(2500);
+        text = read(log);
+        assertTrue("log: the turn view's frame, its side roads from the lanes", text.contains("\tcluster-TBTInfo\t13\t17\t90.0\t")
+                && text.contains("\tside=lanes\n"));
+        props("persist.eg.tbt_log", "1");
+        assertTrue("log: in the app's files folder, with its header", text.contains("\theader\tEvergreenAALogger"));
+        assertTrue("log: folder is 0700",
+                "rwx------".equals(PosixFilePermissions.toString(Files.getPosixFilePermissions(logs.toPath()))));
+        assertTrue("log: road name as its length", text.contains("\traw-turn\t<11 chars>\t1\t2\t0\t3\t90\n"));
+        assertTrue("log: ahead road as its length (characters, not bytes)", text.contains("\tahead\t0\t<7 chars>\t"));
+        assertTrue("log: crossroad as its length", text.contains("\tcluster-CrossroadName\t<9 chars>\n"));
+        assertTrue("log: destination as its length", text.contains("\tcluster-DestName\t<4 chars>\n"));
+        assertTrue("log: numbers as they are", text.contains("\traw-dist\t120\t9\t120000\t1\n"));
+        assertTrue("log: the turn list's bytes as their length", text.contains("\tcluster-TurnListNew\t<3 bytes>\n"));
+        assertTrue("log: no name in it", !text.contains("Main") && !text.contains("Elm") && !text.contains("Home")
+                && !text.contains("Rue") && !text.contains("456c6d"));
+
+        props("persist.eg.tbt_log", "1", "persist.eg.detailed_logs", "1");
+        LaneLogger.logRawTurn("Main Street", 1, 2, null, 3, 90);
+        LaneLogger.logClusterDestName(new Named("Home"));
+        LaneLogger.logClusterTurnListNew("Elm".getBytes("UTF-8"));
+        Thread.sleep(2500);
+        text = read(log);
+        assertTrue("detailed_logs=1: names as they are", text.contains("\traw-turn\tMain Street\t")
+                && text.contains("\tcluster-DestName\tHome\n"));
+        assertTrue("detailed_logs=1: the turn list in hex", text.contains("\tcluster-TurnListNew\t456c6d\n"));
+        // A name with a line break or a tab stays on its line and in its field
+        LaneLogger.logClusterCrossroadName(new Named("Route 9 EAST\nRiverside\tWest \\ North\r"));
+        Thread.sleep(2500);
+        text = read(log);
+        assertTrue("detailed_logs=1: a break, a tab, a backslash and a CR escaped",
+                text.contains("\tcluster-CrossroadName\tRoute 9 EAST\\nRiverside\\tWest \\\\ North\\r\n"));
+
+        // The density: 240 (the car's own, what "default" stores) is no override, so nothing is logged.
+        props("persist.eg.tbt_log", "1", "persist.eg.aa_dpi", "240");
+        assertEquals("aa_dpi=240: the density as it is", 160, LaneLogger.overrideDensity(1280, 480, 160));
+        props("persist.eg.tbt_log", "1", "persist.eg.aa_dpi", "200");
+        assertEquals("aa_dpi=200: scaled", 133, LaneLogger.overrideDensity(1280, 480, 160));
+        Thread.sleep(2500);
+        text = read(log);
+        assertTrue("aa_dpi=240: no override logged, 200: logged", text.contains("\taa-density\t1280x480\told=160\tnew=133\tD=200\n")
+                && !text.contains("D=240"));
+
+        // Clear Logs removes the file while it is open: the next lines go to a new one.
+        props("persist.eg.tbt_log", "1");
+        log.delete();
+        Thread.sleep(2500);
+        LaneLogger.logRawDist(80, 6, 80000, 1);
+        Thread.sleep(2500);
+        text = read(log);
+        assertTrue("removed while open: a new log, with its header", text.contains("\theader\t")
+                && text.contains("\traw-dist\t80\t") && !text.contains("\traw-dist\t120\t"));
+
+        // Car speed logging: logs initial value, changes, and 1 s heartbeat with callback count
+        props("persist.eg.tbt_log", "1");
+        LaneLogger.resetLaneDedupe();
+        LaneLogger.setMockNowForTest(1000L);
+        LaneLogger.logCarSpeed(0, true);
+        LaneLogger.setMockNowForTest(1100L);
+        LaneLogger.logCarSpeed(0, true);
+        LaneLogger.setMockNowForTest(1200L);
+        LaneLogger.logCarSpeed(36, true);
+        LaneLogger.setMockNowForTest(1700L);
+        LaneLogger.logCarSpeed(36, true);
+        LaneLogger.setMockNowForTest(2250L);
+        LaneLogger.logCarSpeed(36, true);
+        LaneLogger.setMockNowForTest(null);
+        Thread.sleep(2500);
+        text = read(log);
+        assertTrue("car-speed logs initial 0 and km/h change 36", text.contains("\tcar-speed\t0\tvalid=1\tmps_if_kmh=0.00\tcalls=1\n")
+                && text.contains("\tcar-speed\t36\tvalid=1\tmps_if_kmh=10.00\tcalls=2\n")
+                && text.contains("\tcar-speed\t36\tvalid=1\tmps_if_kmh=10.00\tcalls=2\n"));
+
+        props();
+        LaneLogger.logRawDist(40, 3, 40000, 1);
+        Thread.sleep(1500);
+        assertTrue("log off: nothing written", !read(log).contains("\traw-dist\t40\t"));
+        System.out.println("PASS: logs in the app's own folder; names and the turn list only with detailed_logs.");
     }
 }

@@ -55,9 +55,9 @@ A car's own set rebuilds each app from that car's exact stock `.odex`. An `.odex
 
 On a unit whose product id isn't in `cars`, the installer takes the code md5 of each app the universal manifest names, and the library's md5. If every one has a line, it builds those apps (`odexdex` → `delta` → `zipadd` with the unit's own APK) and writes `patches/auto/{stock,manifest,product}`, this unit's own checksums in the usual set format, so the parts install and uninstall as for any car. One mismatch and nothing is generated: basic mode, as before.
 
-After a new port, add its code to the universal list too: `tools/mkuniversal.py <stock dir> <set>` (lines for code already listed are replaced). EV builds (`+ev`) stay per car.
+After a new port, add its code to the universal list too: `tools/mkuniversal.py <stock dir> <set>` (lines for code already listed are replaced). EV builds (`+ev`) stay per car. The 260903 turn-by-turn GPM and navigation app (`2_tbt`, code `b0a8811e` and `16e7883d`) are built from source by `src/hud/build.sh`; `mkuniversal.py` keeps those two lines (`BUILT_ELSEWHERE`), so the Palisade, whose set builds the same code, keeps its own build in `lx2pe/`.
 
-The list holds more than one version of an app: 260507 (from `neev`) and 260903 (from `lx2pe`: GPM, DiPO and the navigation app; iAP2 is the same code on both). Each app is matched on its own, so a car whose apps mix versions (as the Palisade's do: 260903 GPM, DiPO and navigation with the 260507 iAP2) still gets the full build, each app patched for its own code.
+The list holds more than one version of an app: 260507 (from `neev`) and 260903 (DiPO from `lx2pe`, the GPM and the navigation app from `src/hud/build.sh`; iAP2 is the same code on both). Each app is matched on its own, so a car whose apps mix versions (as the Palisade's do: 260903 GPM, DiPO and navigation with the 260507 iAP2) still gets the full build, each app patched for its own code.
 
 ## Optional fixes (`common/optional`)
 

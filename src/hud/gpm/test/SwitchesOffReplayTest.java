@@ -14,6 +14,8 @@ import java.util.Map;
  * - nothing of ours sends a lane frame, a lane distance or a trap frame (the bar), though the
  *   replay still hands LaneLogger the phone's lanes and TurnFormat the car's trap frames, its
  *   junction frames and distances.
+ * With the logger on (tbt_log) and every other switch unset: the log is written, and
+ * the cluster gets exactly what it gets with every switch unset.
  * And with ar_hud on but the lane box off: no lane frame or lane distance, and the
  * same turn frames, bar and HUD distance as with the box on.
  *
@@ -62,7 +64,9 @@ public class SwitchesOffReplayTest {
         File unitDir = new File(System.getProperty("java.io.tmpdir"), "switches-off-" + System.nanoTime());
         unitDir.mkdirs();
         System.out.println("Running SwitchesOffReplayTest...");
-        int spans = 0, frames = 0, arSpans = 0;
+        int spans = 0, frames = 0, arSpans = 0, logSpans = 0;
+        File logDir = new File(unitDir, "logs");
+        com.google.android.projection.sink.navigation.LaneLogger.setLogDirForTest(logDir);
         try {
             for (DriveReplayTest.Section s : sections.values()) {
                 DriveReplayTest.Env env = DriveReplayTest.replay(s, unitDir, true);
@@ -95,6 +99,18 @@ public class SwitchesOffReplayTest {
                 check(s.name + ": the HUD distance is GPM's own" + first(env.hudChanged), env.hudChanged.isEmpty());
                 check(s.name + ": the car's unit file isn't written", !new File(unitDir, "car-speed-unit-ok").exists());
 
+                // The loggers on, every other switch unset: the same sends of every kind
+                List<List<String>> offSends = new ArrayList<List<String>>();
+                for (int k = 0; k < 5; k++) offSends.add(ofKind(env, k));
+                DriveReplayTest.Env logs = DriveReplayTest.replay(s, unitDir, true, false, true);
+                String[] kinds = {"turn frames", "bar", "lane frames", "lane distance", "HUD distance"};
+                for (int k = 0; k < 5; k++) {
+                    String d = firstDiff(offSends.get(k), ofKind(logs, k));
+                    check(s.name + ": loggers on, the same " + kinds[k] + " as with every switch unset" + (d == null ? "" : " (" + d + ")"), d == null);
+                }
+                check(s.name + ": loggers on, the car's unit file isn't written", !new File(unitDir, "car-speed-unit-ok").exists());
+                logSpans++;
+
                 // ar_hud on, the lane box off, against the box on (car_lanes); both with the car's
                 // speed unit trusted from the start, as ClusterBudgetTest
                 // (taken before the next replay, whose start clears the bar on this one's cluster)
@@ -115,7 +131,21 @@ public class SwitchesOffReplayTest {
                 arSpans++;
                 new File(unitDir, "car-speed-unit-ok").delete();
             }
+            // The log was written (so the comparison above had the loggers running); the writer is
+            // a thread, so it gets a moment
+            File log = null;
+            for (int i = 0; i < 50; i++) {
+                File[] fs = logDir.listFiles();
+                if (fs != null) for (File f : fs) if (f.length() > 0) log = f;
+                if (log != null) break;
+                Thread.sleep(100);
+            }
+            check("loggers on: a log was written", log != null);
         } finally {
+            com.google.android.projection.sink.navigation.LaneLogger.setLogDirForTest(null);
+            File[] fs = logDir.listFiles();
+            if (fs != null) for (File f : fs) f.delete();
+            logDir.delete();
             new File(unitDir, "car-speed-unit-ok").delete();
             unitDir.delete();
         }
@@ -125,7 +155,8 @@ public class SwitchesOffReplayTest {
             System.exit(1);
         }
         System.out.println("PASS: every switch unset, " + spans + " recorded drives: GPM's own " + frames
-                + " turn frames and HUD distance, and no lanes, lane distance or bar of ours; ar_hud alone, "
+                + " turn frames and HUD distance, and no lanes, lane distance or bar of ours; the loggers on, "
+                + logSpans + " drives the same; ar_hud alone, "
                 + arSpans + " drives as with the lane box, without its lanes and distance.");
     }
 }

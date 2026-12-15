@@ -696,6 +696,7 @@ public class TurnFormatTest {
         testExactManeuver();
         testCarCards();
         testFerry();
+        testProbe();
         testHolds();
         testWindowsAndUnits();
         testWindowExitMargin();
@@ -1434,11 +1435,13 @@ public class TurnFormatTest {
         System.out.println("Testing the trip's stop order and the second stop's flag...");
         TurnFormat.setArHudFlagForTest(true);
         TurnFormat.resetStopOrder();
+        int logs = TurnFormat.stopLogsForTest();
         LaneLogger.onNavDump(stopDump("stop one", "stop two", "home"));
         assertEquals("a new trip: the next stop is the first", 1, TurnFormat.stopOrder());
         assertEquals("the first stop keeps the 1 flag (right)", 116, TurnFormat.stopFlag(116));
         LaneLogger.onNavDump(stopDump("stop one", "stop two", "home"));
         assertEquals("the same list again: still the first", 1, TurnFormat.stopOrder());
+        assertEquals("the start said once, the same list not", logs + 1, TurnFormat.stopLogsForTest());
         LaneLogger.onNavDump(stopDump("stop two", "home"));
         assertEquals("the first stop left the list and the second moved up: the second stop", 2, TurnFormat.stopOrder());
         assertEquals("the second stop's flag, centre", 118, TurnFormat.stopFlag(115));
@@ -1485,10 +1488,12 @@ public class TurnFormatTest {
         LaneLogger.onNavDump(stopDump(null, "stop two", "home"));
         LaneLogger.onNavDump(stopDump("stop two", "home"));
         assertEquals("the stop that went had no address: the first", 1, TurnFormat.stopOrder());
-        // the first entry without an address, the same list over and over
+        // the first entry without an address, the same list over and over: said once, not on every dump
+        logs = TurnFormat.stopLogsForTest();
         LaneLogger.onNavDump(stopDump(null, "home"));
         LaneLogger.onNavDump(stopDump(null, "home"));
         LaneLogger.onNavDump(stopDump(null, "home"));
+        assertEquals("a list starting without an address, repeated: said once", logs + 1, TurnFormat.stopLogsForTest());
         assertEquals("a list starting without an address: 1", 1, TurnFormat.stopOrder());
 
         // The end of guidance starts again at 1: a cancelled trip's order doesn't reach the next trip
@@ -1498,9 +1503,12 @@ public class TurnFormatTest {
         LaneLogger.onNavDump(stopDump("stop one", "stop two", "home"));
         LaneLogger.onNavDump(stopDump("stop two", "home"));
         assertEquals("guiding, the first passed: 2", 2, TurnFormat.stopOrder());
+        logs = TurnFormat.stopLogsForTest();
         TurnFormat.onStatus(2);
         assertEquals("guidance ended: 1", 1, TurnFormat.stopOrder());
         assertEquals("guidance ended: GPM's 1 flag", 117, TurnFormat.stopFlag(117));
+        TurnFormat.onStatus(2);
+        assertEquals("guidance ended: said once", logs + 1, TurnFormat.stopLogsForTest());
         TurnFormat.onStatus(1);
         LaneLogger.onNavDump("S 3 0a01");
         assertEquals("another app's guidance, dumps without a list: 1", 1, TurnFormat.stopOrder());
@@ -1897,6 +1905,169 @@ public class TurnFormatTest {
         TurnFormat.sendTBT(c, TurnFormat.getTbtDisplayType(), TurnFormat.getTbtSideStreet(), TurnFormat.getTbtDirection(),
                 TurnFormat.getTbtDistance(), 0, TurnFormat.getTbtCombi(), TurnFormat.getTbtScale(), TurnFormat.getTbtBar(),
                 TurnFormat.getTbtBarErr());
+    }
+
+    /**
+     * The cluster probe (debug.eg.tbt_probe): unset or empty, nothing changes; set while guidance
+     * is active, every frame and the HUD's current row carry exactly its code and angle at the
+     * real distance, and a change of the switch re-sends the frame at the next poll.
+     */
+    private static void testProbe() {
+        System.out.println("Testing the cluster probe...");
+        TurnFormat.resetTrapForTest();
+        TurnFormat.resetFlagCachesForTest();
+        android.os.SystemProperties.clearForTest();
+        TurnFormat.setArHudFlagForTest(true);
+        TurnFormat.setArSmoothFlagForTest(false);
+        long t = 400000L;
+        TurnFormat.setMockNowForTest(t);
+        FakeCluster c = new FakeCluster();
+        RecordingHandler h = new RecordingHandler();
+
+        assertTrue("probe value: empty is off", TurnFormat.parseProbe("") == null && TurnFormat.parseProbe(null) == null);
+        assertTrue("probe value: not a number is off", TurnFormat.parseProbe("abc") == null && TurnFormat.parseProbe("12:x") == null);
+        assertTrue("probe value: above 255 is off", TurnFormat.parseProbe("256") == null && TurnFormat.parseProbe("-1") == null);
+        assertEquals("probe value: code alone", 178, TurnFormat.parseProbe(" 178 ")[0]);
+        assertEquals("probe value: code alone, angle 0", 0, TurnFormat.parseProbe("178")[1]);
+        assertEquals("probe value: code and angle", 270, TurnFormat.parseProbe("19:270")[1]);
+        assertEquals("probe value: the angle mod 360", 90, TurnFormat.parseProbe("19:-270")[1]);
+        assertTrue("probe value: code and angle leave side and combi unset",
+                java.util.Arrays.equals(new int[]{19, 270, -1, -1}, TurnFormat.parseProbe("19:270")));
+        assertTrue("probe value: three fields, the side streets",
+                java.util.Arrays.equals(new int[]{13, 90, 2065, -1}, TurnFormat.parseProbe("13:90:2065")));
+        assertTrue("probe value: four fields, the combined side street",
+                java.util.Arrays.equals(new int[]{13, 90, 2065, 3}, TurnFormat.parseProbe(" 13 : 90 : 2065 : 3 ")));
+        assertTrue("probe value: the side street's bounds", TurnFormat.parseProbe("13:90:0") != null
+                && TurnFormat.parseProbe("13:90:65535")[2] == 65535 && TurnFormat.parseProbe("13:90:65536") == null
+                && TurnFormat.parseProbe("13:90:-1") == null);
+        assertTrue("probe value: the combined side street's bounds", TurnFormat.parseProbe("13:90:0:0") != null
+                && TurnFormat.parseProbe("13:90:0:4")[3] == 4 && TurnFormat.parseProbe("13:90:0:5") == null
+                && TurnFormat.parseProbe("13:90:0:-1") == null);
+        assertTrue("probe value: five fields, empty fields and words are off", TurnFormat.parseProbe("13:90:1:0:0") == null
+                && TurnFormat.parseProbe("13:90::0") == null && TurnFormat.parseProbe("13::") == null
+                && TurnFormat.parseProbe("13:90:x") == null && TurnFormat.parseProbe("13:90:1:y") == null);
+        assertEquals("probe value written back: code and angle", "19:270", TurnFormat.probeText(TurnFormat.parseProbe("19:-90")));
+        assertEquals("probe value written back: all four", "13:337:16386:0", TurnFormat.probeText(TurnFormat.parseProbe("13:337:16386:0")));
+        assertEquals("probe value written back: three", "13:90:2065", TurnFormat.probeText(TurnFormat.parseProbe("13:450:2065")));
+
+        // Unset: the poller runs while guidance is active, re-sends nothing, and the frames are as without it
+        TurnFormat.onStatus(1);
+        TurnFormat.handleStatusReroute(h, c, null, 1);
+        TurnFormat.onRawManeuver(24, -1, -1);
+        TurnFormat.onNextTurn(8, 2, -1);
+        for (int k = 0; k < 4; k++) h.runPending();
+        assertEquals("unset: no re-send", 0, h.resends);
+        assertEquals("unset: the poller keeps polling every 500 ms", 1, h.delayed.size());
+        assertEquals("unset: at 500 ms", 500L, (long) h.delays.get(0));
+        t += 1000; TurnFormat.setMockNowForTest(t);
+        sendFrame(c, 81, 30.0f, 2500);
+        assertEquals("unset: the exit card as ever", 164, c.lastDisplayType);
+        sendFrame(c, 81, 30.0f, 2400, 2);
+        assertEquals("unset: GPM's combined side street passes", 2, c.lastCombi);
+        assertEquals("unset: nothing written back", "", android.os.SystemProperties.get(TurnFormat.PROBE_SEEN_PROP, ""));
+        assertEquals("unset: the HUD list's icon as ever", 81, TurnFormat.hudType(81));
+        android.os.SystemProperties.setForTest(TurnFormat.PROBE_PROP, "");
+        h.runPending();
+        assertEquals("empty: still no re-send", 0, h.resends);
+        t += 1000; TurnFormat.setMockNowForTest(t);
+        sendFrame(c, 81, 30.0f, 1500);
+        assertEquals("empty: the 3D exit inside the window as ever", 17, c.lastDisplayType);
+
+        // Set: re-sent at the next poll, then every frame carries the code, inside or outside the window
+        android.os.SystemProperties.setForTest(TurnFormat.PROBE_PROP, "178");
+        h.runPending();
+        assertEquals("set: one re-send at the next poll", 1, h.resends);
+        t += 1000; TurnFormat.setMockNowForTest(t);
+        sendFrame(c, 81, 30.0f, 1400);
+        assertEquals("probe 178: the code", 178, c.lastDisplayType);
+        assertEquals("probe 178: a card's side street", 65535, c.lastSideStreet);
+        assertEquals("probe 178: angle 0", 0.0f, c.lastDirection);
+        assertEquals("probe 178: the real distance (1,400 m, 1.4 km)", 1.4f, c.lastDistance);
+        assertEquals("probe 178: the HUD list's current row", 178, TurnFormat.hudType(81));
+        h.runPending();
+        assertEquals("unchanged: no more re-sends", 1, h.resends);
+        android.os.SystemProperties.setForTest(TurnFormat.PROBE_PROP, "19:270");
+        h.runPending();
+        assertEquals("changed: re-sent", 2, h.resends);
+        t += 1000; TurnFormat.setMockNowForTest(t);
+        TurnFormat.onNextTurn(4, 1, -1);
+        sendFrame(c, 70, 270.0f, 800);
+        assertEquals("probe 19:270 outside a left turn's window: the code", 19, c.lastDisplayType);
+        assertEquals("probe 19:270: its angle", 270.0f, c.lastDirection);
+        assertEquals("probe 19:270: a 3D code's side street", 0, c.lastSideStreet);
+        assertEquals("probe 19:270: the HUD list's current row", 19, TurnFormat.hudType(70));
+        assertEquals("probe 19:270: written back", "19:270", android.os.SystemProperties.get(TurnFormat.PROBE_SEEN_PROP, ""));
+
+        // Side streets: the given bits replace the usual side street, and the combined side street GPM's
+        android.os.SystemProperties.setForTest(TurnFormat.PROBE_PROP, "13:90:2065:3");
+        h.runPending();
+        assertEquals("side streets: re-sent", 3, h.resends);
+        assertEquals("side streets: written back as parsed", "13:90:2065:3", android.os.SystemProperties.get(TurnFormat.PROBE_SEEN_PROP, ""));
+        t += 1000; TurnFormat.setMockNowForTest(t);
+        sendFrame(c, 70, 270.0f, 780, 0);
+        assertEquals("probe 13:90:2065:3: the code", 13, c.lastDisplayType);
+        assertEquals("probe 13:90:2065:3: the angle", 90.0f, c.lastDirection);
+        assertEquals("probe 13:90:2065:3: the side streets", 2065, c.lastSideStreet);
+        assertEquals("probe 13:90:2065:3: the combined side street", 3, c.lastCombi);
+        android.os.SystemProperties.setForTest(TurnFormat.PROBE_PROP, "164:0:0");
+        h.runPending();
+        t += 1000; TurnFormat.setMockNowForTest(t);
+        sendFrame(c, 70, 270.0f, 760, 2);
+        assertEquals("probe 164:0:0: a card with side street 0, as given", 0, c.lastSideStreet);
+        assertEquals("probe 164:0:0: no combi given, GPM's passes", 2, c.lastCombi);
+        android.os.SystemProperties.setForTest(TurnFormat.PROBE_PROP, "13:90:70000");
+        h.runPending();
+        assertEquals("a side street out of range: written back as off", "off", android.os.SystemProperties.get(TurnFormat.PROBE_SEEN_PROP, ""));
+        t += 1000; TurnFormat.setMockNowForTest(t);
+        sendFrame(c, 70, 270.0f, 740, 0);
+        assertEquals("a side street out of range: the probe is off, GPM's card", 70, c.lastDisplayType);
+        assertEquals("a side street out of range: the card's own side street", 65535, c.lastSideStreet);
+        android.os.SystemProperties.setForTest(TurnFormat.PROBE_PROP, "19:270");
+        h.runPending();
+        assertEquals("each change re-sent once", 6, h.resends);
+
+        // Moving: the probe reads as unset (re-sent, the real frame back); stopped, it is back
+        TurnFormat.onVehicleSpeed(30, true);
+        h.runPending();
+        assertEquals("moving: re-sent without the probe", 7, h.resends);
+        assertEquals("moving: nothing written back", "", android.os.SystemProperties.get(TurnFormat.PROBE_SEEN_PROP, ""));
+        t += 1000; TurnFormat.setMockNowForTest(t);
+        sendFrame(c, 70, 270.0f, 720);
+        assertEquals("moving: GPM's left turn card", 70, c.lastDisplayType);
+        assertEquals("moving: the HUD list's icon", 70, TurnFormat.hudType(70));
+        TurnFormat.onVehicleSpeed(0, true);
+        h.runPending();
+        assertEquals("stopped: re-sent with the probe", 8, h.resends);
+        t += 1000; TurnFormat.setMockNowForTest(t);
+        sendFrame(c, 70, 270.0f, 710);
+        assertEquals("stopped: the probe's code again", 19, c.lastDisplayType);
+        TurnFormat.onVehicleSpeed(0, false);
+        h.runPending();
+        assertEquals("speed unknown: the probe stays", 8, h.resends);
+
+        // Off again: re-sent, and the real frame is back
+        android.os.SystemProperties.setForTest(TurnFormat.PROBE_PROP, null);
+        h.runPending();
+        assertEquals("off: re-sent", 9, h.resends);
+        t += 1000; TurnFormat.setMockNowForTest(t);
+        sendFrame(c, 70, 270.0f, 700);
+        assertEquals("off: GPM's left turn card back", 70, c.lastDisplayType);
+        assertEquals("off: the HUD list's icon back", 70, TurnFormat.hudType(70));
+
+        // Guidance over: the poller stops and the probe no longer applies
+        android.os.SystemProperties.setForTest(TurnFormat.PROBE_PROP, "178");
+        h.runPending();
+        TurnFormat.onStatus(2);
+        assertEquals("guidance over: the poller is gone", 0, h.delayed.size());
+        TurnFormat.formatTBT(0, 65535, 0.0f, 0.0f, 0, 0);
+        assertEquals("guidance over: GPM's clear frame as ever", 0, TurnFormat.getTbtDisplayType());
+        assertEquals("guidance over: the HUD list as ever", 81, TurnFormat.hudType(81));
+
+        android.os.SystemProperties.clearForTest();
+        TurnFormat.onStatus(0);
+        TurnFormat.setMockNowForTest(null);
+        TurnFormat.resetTrapForTest();
+        System.out.println("PASS: the cluster probe.");
     }
 
     /** The 3D direction inside the window for a slight turn with the phone's type (rawType). */
@@ -2523,7 +2694,7 @@ public class TurnFormatTest {
      * Inside the window a slight turn draws the road going on straight with the arrow bearing off
      * it: side streets 5 (right) and 8193 (left). The phone's keep goes straight on with no other
      * road (0), and with 5 or 8193 only when it bends. A plain turn and an on-ramp keep 0, cards
-     * 65535.
+     * 65535, and the probe's side streets still win.
      */
     private static void testSlightTurnSideStreets() {
         System.out.println("Testing the slight turn's side streets...");
@@ -2594,14 +2765,22 @@ public class TurnFormatTest {
         assertEquals("a slight off-ramp inside: 17", 17, c.lastDisplayType);
         assertEquals("a slight off-ramp inside: 0", 0, c.lastSideStreet);
 
-        // A slight left
+        // The probe's side streets win
         RecordingHandler h = new RecordingHandler();
         t += 3000; TurnFormat.setMockNowForTest(t);
         TurnFormat.onRawManeuver(-1, -1, -1);
         TurnFormat.onNextTurn(3, 1, -1);
         TurnFormat.handleStatusReroute(h, c, null, 1);
         sendFrame(c, 71, 315.0f, 400);
-        assertEquals("a slight left: 8193", 8193, c.lastSideStreet);
+        assertEquals("a slight left before the probe: 8193", 8193, c.lastSideStreet);
+        android.os.SystemProperties.setForTest(TurnFormat.PROBE_PROP, "13:315:0");
+        h.runPending();
+        sendFrame(c, 71, 315.0f, 395);
+        assertEquals("the probe 13:315:0 on a slight turn: its side streets", 0, c.lastSideStreet);
+        android.os.SystemProperties.setForTest(TurnFormat.PROBE_PROP, "");
+        h.runPending();
+        sendFrame(c, 71, 315.0f, 390);
+        assertEquals("the probe off: 8193 again", 8193, c.lastSideStreet);
 
         TurnFormat.onStatus(0);
         android.os.SystemProperties.clearForTest();

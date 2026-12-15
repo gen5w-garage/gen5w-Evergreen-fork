@@ -46,12 +46,8 @@
           "00669e501702786e68057515f4489971",
           "93ca43fc7712dbce6c0ceb2e295a341a"
         ],
-        "/system/app/HKMC_GPM.apk": [
-          "e463495aa317ba528a21561205f71f7e",
-          "effe8d7ad50a11a35e267c2abf670658"
-        ],
         "/system/app/HKMC_Navi_ExSL.apk": [
-          "54e16b7f067c4924aa1422f59ca1b457"
+          "0b9b50944698caf8037ee5a954557397"
         ],
         "/system/app/Iap2ServerApp.apk": [
           "766ddb66d7eb4de9743a51dcf042a821",
@@ -59,7 +55,7 @@
         ],
         "/system/lib/libautoreceiver_infobank.so": [
           "afbfd0e6532b8c846a07bf00b3842488",
-          "ff8c82e6ee9660057b3b29b2b5af7a71"
+          "d83e9f4426986e534f267cb604fd3edc"
         ],
         "/system/lib/libiap2session.so": [
           "b32703e6d702009da1cca02f4088ad58"
@@ -123,7 +119,7 @@
         ],
         "/system/lib/libautoreceiver_infobank.so": [
           "afbfd0e6532b8c846a07bf00b3842488",
-          "ff8c82e6ee9660057b3b29b2b5af7a71"
+          "d83e9f4426986e534f267cb604fd3edc"
         ],
         "/system/lib/libiap2session.so": [
           "b32703e6d702009da1cca02f4088ad58"
@@ -174,12 +170,8 @@
           "00669e501702786e68057515f4489971",
           "93ca43fc7712dbce6c0ceb2e295a341a"
         ],
-        "/system/app/HKMC_GPM.apk": [
-          "e463495aa317ba528a21561205f71f7e",
-          "effe8d7ad50a11a35e267c2abf670658"
-        ],
         "/system/app/HKMC_Navi_ExSL.apk": [
-          "54e16b7f067c4924aa1422f59ca1b457"
+          "0b9b50944698caf8037ee5a954557397"
         ],
         "/system/app/Iap2ServerApp.apk": [
           "766ddb66d7eb4de9743a51dcf042a821",
@@ -187,7 +179,7 @@
         ],
         "/system/lib/libautoreceiver_infobank.so": [
           "afbfd0e6532b8c846a07bf00b3842488",
-          "ff8c82e6ee9660057b3b29b2b5af7a71"
+          "d83e9f4426986e534f267cb604fd3edc"
         ],
         "/system/lib/libiap2session.so": [
           "b32703e6d702009da1cca02f4088ad58"
@@ -249,7 +241,7 @@
         ],
         "/system/lib/libautoreceiver_infobank.so": [
           "afbfd0e6532b8c846a07bf00b3842488",
-          "ff8c82e6ee9660057b3b29b2b5af7a71"
+          "d83e9f4426986e534f267cb604fd3edc"
         ],
         "/system/lib/libiap2session.so": [
           "b32703e6d702009da1cca02f4088ad58"
@@ -307,11 +299,11 @@
           "c8e7f957e64297365dcad4668bdbfe51"
         ],
         "/system/app/HKMC_GPM.apk": [
-          "21b964ce7c468b7db0702e54b3be9cc3",
-          "d8fcc4b6ec99e5f231e7fb781d74f0d8"
+          "29b4136de287a63e9eb36f322b591d2c",
+          "71b077c7b28a1221a760efade081e307"
         ],
         "/system/app/HKMC_Navi_ExSL.apk": [
-          "54e16b7f067c4924aa1422f59ca1b457"
+          "0b9b50944698caf8037ee5a954557397"
         ],
         "/system/app/Iap2ServerApp.apk": [
           "766ddb66d7eb4de9743a51dcf042a821",
@@ -319,7 +311,7 @@
         ],
         "/system/lib/libautoreceiver_infobank.so": [
           "afbfd0e6532b8c846a07bf00b3842488",
-          "ff8c82e6ee9660057b3b29b2b5af7a71"
+          "d83e9f4426986e534f267cb604fd3edc"
         ],
         "/system/lib/libiap2session.so": [
           "b32703e6d702009da1cca02f4088ad58"
@@ -372,11 +364,11 @@
           "c8e7f957e64297365dcad4668bdbfe51"
         ],
         "/system/app/HKMC_GPM.apk": [
-          "21b964ce7c468b7db0702e54b3be9cc3",
-          "d8fcc4b6ec99e5f231e7fb781d74f0d8"
+          "29b4136de287a63e9eb36f322b591d2c",
+          "71b077c7b28a1221a760efade081e307"
         ],
         "/system/app/HKMC_Navi_ExSL.apk": [
-          "54e16b7f067c4924aa1422f59ca1b457"
+          "0b9b50944698caf8037ee5a954557397"
         ],
         "/system/app/Iap2ServerApp.apk": [
           "766ddb66d7eb4de9743a51dcf042a821",
@@ -384,7 +376,7 @@
         ],
         "/system/lib/libautoreceiver_infobank.so": [
           "afbfd0e6532b8c846a07bf00b3842488",
-          "ff8c82e6ee9660057b3b29b2b5af7a71"
+          "d83e9f4426986e534f267cb604fd3edc"
         ],
         "/system/lib/libiap2session.so": [
           "b32703e6d702009da1cca02f4088ad58"
@@ -454,7 +446,7 @@
         ],
         "/system/lib/libautoreceiver_infobank.so": [
           "afbfd0e6532b8c846a07bf00b3842488",
-          "ff8c82e6ee9660057b3b29b2b5af7a71"
+          "d83e9f4426986e534f267cb604fd3edc"
         ],
         "/system/lib/libiap2session.so": [
           "b32703e6d702009da1cca02f4088ad58"
@@ -506,11 +498,11 @@
           "c8e7f957e64297365dcad4668bdbfe51"
         ],
         "/system/app/HKMC_GPM.apk": [
-          "21b964ce7c468b7db0702e54b3be9cc3",
-          "d8fcc4b6ec99e5f231e7fb781d74f0d8"
+          "29b4136de287a63e9eb36f322b591d2c",
+          "71b077c7b28a1221a760efade081e307"
         ],
         "/system/app/HKMC_Navi_ExSL.apk": [
-          "54e16b7f067c4924aa1422f59ca1b457"
+          "0b9b50944698caf8037ee5a954557397"
         ],
         "/system/app/Iap2ServerApp.apk": [
           "766ddb66d7eb4de9743a51dcf042a821",
@@ -518,7 +510,7 @@
         ],
         "/system/lib/libautoreceiver_infobank.so": [
           "afbfd0e6532b8c846a07bf00b3842488",
-          "ff8c82e6ee9660057b3b29b2b5af7a71"
+          "d83e9f4426986e534f267cb604fd3edc"
         ],
         "/system/lib/libiap2session.so": [
           "b32703e6d702009da1cca02f4088ad58"

@@ -61,7 +61,7 @@ public final class TurnFormat {
     public static final int SIDE_ROADS_OFF = 0, SIDE_ROADS_LANES = 1, SIDE_ROADS_MAP = 2, SIDE_ROADS_BOTH = 3;
     private static volatile int sSideRoadsCache = SIDE_ROADS_MAP;
     private static volatile long sLastSideRoadsCheckTime = Long.MIN_VALUE / 4;
-    /** Where a code-13 frame's SIDE came from. */
+    /** Where a code-13 frame's SIDE came from, as the turn log says it. */
     public static final String SIDE_FROM_LANES = "lanes", SIDE_FROM_MAP = "map", SIDE_FROM_FIXED = "fixed", SIDE_FROM_NONE = "none";
 
     // Smooth distance state
@@ -168,6 +168,7 @@ public final class TurnFormat {
     private static volatile long sCarTrapUp = 0;
     private static volatile int sLastTrapSent = -1;
     private static volatile long sLastTrapTime = 0;
+    private static volatile boolean sTrapWaitLogged = false;
 
     // A frame not to send yet (why, and since when), set by formatTBT for sendTBT
     private static volatile String sHold = null;
@@ -255,6 +256,12 @@ public final class TurnFormat {
     private static boolean sStepLanesWaiting = false;
     /** When the maneuver shown began (a new callback, or a new maneuver's distance rise). */
     private static volatile long sManeuverTime = Long.MIN_VALUE / 4;
+
+    // Cluster probe (debug.eg.tbt_probe): see probe()
+    private static volatile boolean sGuidanceActive = false;
+    private static volatile int sProbeCode = -1, sProbeAngle = 0, sProbeSide = -1, sProbeCombi = -1;
+    private static volatile String sProbeValue = "";
+    private static volatile Runnable sProbePoller = null;
 
     // Driver-assist map feed (ADASIS V2.3 decoded by navi and forwarded over CAR_LANES)
     private static final int MAX_ADAS_NODES = 64;
@@ -381,10 +388,12 @@ public final class TurnFormat {
         if (displayType != 0) {
             sTurnShown = true;
         } else if (!sTurnShown && now() < START_WINDOW_MS) {
+            LaneLogger.logSkippedEmptyFrame();
             return;
         }
         String hold = sFrameHold;
         if (hold != null && displayType != 0) {
+            LaneLogger.logHeldFrame(hold, displayType, direction, distance, scale);
             return;
         }
         long n = now();
@@ -394,7 +403,15 @@ public final class TurnFormat {
         if (!repeat) {
             sLastType = displayType; sLastSide = sideStreet; sLastDir = direction; sLastDist = distance; sLastDistErr = distanceErr;
             sLastCombi = combiSideStreet; sLastScale = scale; sLastBar = bar; sLastBarErr = barErr; sLastFrameTime = n;
+            // Where its SIDE came from, for a frame as formatTBT made it (smooth ticks resend its SIDE)
+            String sideFrom = sOutSideFrom;
+            if (sideFrom != null && (displayType != sOutDisplayType || sideStreet != sOutSideStreet)) sideFrom = null;
+            LaneLogger.logClusterTbtInfo(displayType, sideStreet, direction, distance, distanceErr, combiSideStreet, scale, bar, barErr, 0, sideFrom);
+            if (sGuidanceActive && sProbeCode >= 0 && displayType == sProbeCode) {
+                LaneLogger.logProbeFrame(displayType, Math.round(direction), sideStreet, combiSideStreet, distance, scale);
+            }
             cluster.updateTBTInfo(displayType, sideStreet, direction, distance, distanceErr, combiSideStreet, scale, bar, barErr);
+            LaneLogger.countSend(LaneLogger.SEND_TBT);
         }
         sendTrap(cluster, displayType == 0 ? 0 : sTrapBar, false);
     }
@@ -409,6 +426,8 @@ public final class TurnFormat {
         try {
             if (cluster == null) return;
             NavigationCluster.NaviTbtTrapInfo info = null;
+            int logBar = 0;
+            String waitReason = null;
             synchronized (TurnFormat.class) {
                 if (!isArHudEnabled()) {
                     if (sLastTrapSent <= 0) return;
@@ -417,17 +436,28 @@ public final class TurnFormat {
                 if (bar <= 0 && sLastTrapSent <= 0) return;
                 int[] car = sCarTrap;
                 if (car == null || car.length < 22 || (now() - sCarTrapTime > CAR_TRAP_FRESH_MS && (bar > 0 || sLastTrapSent <= 0))) {
-                    // no car trap frame to send the bar in
+                    if (!sTrapWaitLogged && bar > 0) {
+                        sTrapWaitLogged = true;
+                        waitReason = "no-car-trap";
+                        logBar = bar;
+                    }
                 } else {
                     long n = now();
                     if (!force && bar == sLastTrapSent && n - sLastTrapTime < TRAP_REFRESH_MS) return;
                     sLastTrapSent = bar;
                     sLastTrapTime = n;
                     info = trapInfo(car, bar);
+                    logBar = bar;
                 }
+            }
+            if (waitReason != null) {
+                LaneLogger.logClusterTrap(logBar, waitReason);
+                return;
             }
             if (info != null) {
                 cluster.updateTBTTrapInfoNew(info);
+                LaneLogger.countSend(LaneLogger.SEND_TRAP);
+                LaneLogger.logClusterTrap(logBar, force ? "car" : "sent");
             }
         } catch (Throwable t) {
             // Never throw
@@ -505,6 +535,8 @@ public final class TurnFormat {
                 sHandler.removeCallbacks(STOP_LINE_RELEASE_RUNNABLE);
             }
             sRerouteRunnable = null;
+            sGuidanceActive = false;
+            stopProbe();
             clearRouteState();
             clearAdasHorizonLocked();
             resetStopOrder();
@@ -526,6 +558,7 @@ public final class TurnFormat {
             if (up > 0) sCarTrapUp = up;
             sCarTrap = a.clone();
             sCarTrapTime = now();
+            sTrapWaitLogged = false;
             if (sLastTrapSent > 0 || sTrapBar > 0) sendTrap(sCluster, sTrapBar, true);
         } catch (Throwable t) {
             // Never throw
@@ -566,6 +599,16 @@ public final class TurnFormat {
         t.displayCountry = a[20];
         t.cameraSafetyAlert = a[21];
         return t;
+    }
+
+    /** The car's last speed reading, m/s (-1: none), for AaState. */
+    static float carSpeedMps() {
+        return sCarSpeedMps;
+    }
+
+    /** When that reading came (uptime ms; 0: none), for AaState. */
+    static long carSpeedTime() {
+        return sCarSpeedTime;
     }
 
     public static void resetTurnShownForTest() {
@@ -878,6 +921,127 @@ public final class TurnFormat {
             default:
                 return 0;
         }
+    }
+
+    /**
+     * The probe's switch: "CODE", "CODE:ANGLE" (degrees), "CODE:ANGLE:SIDE" or
+     * "CODE:ANGLE:SIDE:COMBI"; empty or unset is off. Not persist: a restart clears it.
+     */
+    public static final String PROBE_PROP = "debug.eg.tbt_probe";
+    /** What GPM made of the switch, for the host to read back: the value as parsed, "off" for one it refused, empty when unset. */
+    public static final String PROBE_SEEN_PROP = "debug.eg.tbt_probe_seen";
+    /** While guidance is active the probe's switch is read this often, and a change re-sends the frame. */
+    public static final long PROBE_POLL_MS = 500;
+
+    /**
+     * {code, angle, side, combi} for a probe value, or null (off). code 0-255; angle in degrees
+     * (taken mod 360; 0 when absent); side the side-street bits 0-65535 (-1 when absent: the
+     * usual side street for the code); combi the combined side street 0-4, which the cluster
+     * service takes (-1 when absent: the frame's own). Anything else is off.
+     */
+    public static int[] parseProbe(String v) {
+        try {
+            if (v == null) return null;
+            v = v.trim();
+            if (v.length() == 0) return null;
+            String[] f = v.split(":", -1);
+            if (f.length > 4) return null;
+            int[] p = {Integer.parseInt(f[0].trim()), 0, -1, -1};
+            if (f.length > 1) p[1] = Integer.parseInt(f[1].trim());
+            if (f.length > 2) p[2] = Integer.parseInt(f[2].trim());
+            if (f.length > 3) p[3] = Integer.parseInt(f[3].trim());
+            if (p[0] < 0 || p[0] > 255) return null;
+            if (f.length > 2 && (p[2] < 0 || p[2] > 65535)) return null;
+            if (f.length > 3 && (p[3] < 0 || p[3] > 4)) return null;
+            p[1] = ((p[1] % 360) + 360) % 360;
+            return p;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** A parsed probe value written back: "CODE:ANGLE", then ":SIDE" and ":COMBI" when given. */
+    public static String probeText(int[] p) {
+        StringBuilder b = new StringBuilder().append(p[0]).append(':').append(p[1]);
+        if (p[2] >= 0) b.append(':').append(p[2]);
+        if (p[2] >= 0 && p[3] >= 0) b.append(':').append(p[3]);
+        return b.toString();
+    }
+
+    /**
+     * The cluster probe, for filming what the cluster and HUD draw for each code while parked:
+     * while guidance is active and debug.eg.tbt_probe holds a code, every turn frame and the HUD
+     * list's current row carry exactly that code (and angle, and side streets when given), at the
+     * real distance, whatever the window. Unset or empty, nothing changes. The switch is read
+     * every PROBE_POLL_MS on the cluster handler; a change is written back to
+     * PROBE_SEEN_PROP and asks GPM to re-send its last frame (the handler's message 3, as after a
+     * reroute), so it shows within a second without a new phone event. While the car is known to
+     * be moving (its speed above 0) the probes read as unset, so they never stand in for a real
+     * arrow, lane or name on the road; stopped again, they come back at the next read. The name
+     * probe (NameProbe) is read here too.
+     */
+    static synchronized void probe(Handler handler, Runnable poller) {
+        try {
+            if (poller != sProbePoller || !sGuidanceActive) return;
+            LaneLogger.laneProbe();
+            boolean names = NameProbe.poll();
+            String v = probesHeld() ? "" : LaneLogger.prop(PROBE_PROP);
+            if (!v.equals(sProbeValue)) {
+                sProbeValue = v;
+                int[] p = parseProbe(v);
+                sProbeCode = p != null ? p[0] : -1;
+                sProbeAngle = p != null ? p[1] : 0;
+                sProbeSide = p != null ? p[2] : -1;
+                sProbeCombi = p != null ? p[3] : -1;
+                LaneLogger.logProbe(v, sProbeCode, sProbeAngle, sProbeSide, sProbeCombi);
+                LaneLogger.setProp(PROBE_SEEN_PROP, p != null ? probeText(p) : v.length() == 0 ? "" : "off");
+                Message m = Message.obtain();
+                m.what = 3;
+                handler.sendMessage(m);
+            } else if (names) {
+                // The HUD list carries the road name: the frame again, as for the cluster probe
+                Message m = Message.obtain();
+                m.what = 3;
+                handler.sendMessage(m);
+            }
+            handler.postDelayed(poller, PROBE_POLL_MS);
+        } catch (Throwable t) {
+            // Never throw
+        }
+    }
+
+    /** The probes are held while the car is known to be moving. */
+    static boolean probesHeld() {
+        return sCarSpeedMps > 0.0f;
+    }
+
+    private static synchronized void startProbe(final Handler handler) {
+        if (sProbePoller != null) return;
+        Runnable r = new Runnable() {
+            @Override
+            public void run() {
+                probe(handler, this);
+            }
+        };
+        sProbePoller = r;
+        handler.post(r);
+    }
+
+    private static synchronized void stopProbe() {
+        Runnable r = sProbePoller;
+        sProbePoller = null;
+        try {
+            if (r != null && sHandler != null) sHandler.removeCallbacks(r);
+        } catch (Throwable t) {
+            // Never throw
+        }
+        LaneLogger.stopLaneProbe();
+        NameProbe.stop();
+        sProbeValue = "";
+        sProbeCode = -1;
+        sProbeAngle = 0;
+        sProbeSide = -1;
+        sProbeCombi = -1;
     }
 
     /** Forks, merges and lane changes always use the car's own arrows with the car-style format. */
@@ -1233,6 +1397,7 @@ public final class TurnFormat {
     private static int[] sStopKeys = null;
     private static boolean sStopCut = false;
     private static int sStopOrder = 1;
+    private static int sStopLogs = 0;
 
     /** The whole list of destinations' keys (address hashes, 0 none), next first. */
     public static void onDestinationKeys(int[] keys) {
@@ -1246,8 +1411,10 @@ public final class TurnFormat {
     public static synchronized void onDestinationKeys(int[] keys, boolean cut) {
         if (keys == null || keys.length == 0) return;
         int[] was = sStopKeys;
+        String how;
         if (was == null) {
             sStopOrder = 1;
+            how = "start";
         } else if (follows(keys, cut, 0, was, sStopCut)) {
             // the same list: keep the fuller one
             if (!cut || (sStopCut && keys.length > was.length)) {
@@ -1257,11 +1424,14 @@ public final class TurnFormat {
             return;
         } else if (was[0] != 0 && keys[0] != 0 && was.length >= 2 && follows(keys, cut, 1, was, sStopCut)) {
             sStopOrder++;
+            how = "passed";
         } else {
             sStopOrder = 1;
+            how = "new";
         }
         sStopKeys = keys.clone();
         sStopCut = cut;
+        logStopOrder(keys.length, how);
     }
 
     /**
@@ -1281,14 +1451,26 @@ public final class TurnFormat {
         return true;
     }
 
+    private static void logStopOrder(int destinations, String how) {
+        sStopLogs++;
+        LaneLogger.logStopOrder(destinations, sStopOrder, how);
+    }
+
     /** Guidance ended: the next list starts again at 1 (said when there was one). */
     private static synchronized void endStopOrder() {
+        int[] was = sStopKeys;
         resetStopOrder();
+        if (was != null) logStopOrder(was.length, "ended");
     }
 
     /** The stop on the way the next one is (1 the first). */
     public static synchronized int stopOrder() {
         return sStopOrder;
+    }
+
+    /** How many stop-order lines have been logged (tests). */
+    public static synchronized int stopLogsForTest() {
+        return sStopLogs;
     }
 
     public static synchronized void resetStopOrder() {
@@ -1941,7 +2123,9 @@ public final class TurnFormat {
     public static synchronized void onStatus(int status) {
         try {
             // Status 1 = navigating, 3 = rerouting
+            sGuidanceActive = status == 1 || status == 3;
             if (status != 1 && status != 3) {
+                stopProbe();
                 clearRouteState();
                 clearAdasHorizonLocked();
                 endStopOrder();
@@ -1972,6 +2156,7 @@ public final class TurnFormat {
         try {
             sHandler = handler;
             sCluster = cluster;
+            if (sGuidanceActive && handler != null) startProbe(handler);
             if (!isArHudEnabled() || handler == null || cluster == null) {
                 return;
             }
@@ -1985,6 +2170,7 @@ public final class TurnFormat {
                     public void run() {
                         try {
                             cluster.updateTBTInfo(10, 65535, 0.0f, 0.0f, -3, 0, 15, 0, -1);
+                            LaneLogger.countSend(LaneLogger.SEND_TBT);
                             synchronized (TurnFormat.class) {
                                 sRecalculatingShown = true;
                                 // The turn's display starts afresh, its bar full, when guidance comes back
@@ -1995,6 +2181,9 @@ public final class TurnFormat {
                             }
                             clearTrap(cluster);
                             LaneLogger.onDistanceChanged(cluster, -1.0f, 0);
+                            if (LaneLogger.isEnabled()) {
+                                LaneLogger.logClusterTbtInfo(10, 65535, 0.0f, 0.0f, -3, 0, 15, 0, -1);
+                            }
                         } catch (Throwable t) {  }
                     }
                 };
@@ -2640,6 +2829,19 @@ public final class TurnFormat {
     public static synchronized void formatTBT(int displayType, int sideStreet, float direction, float distance, int distanceErr, int combiSideStreet, int scale, int bar, int barErr) {
         formatFrame(displayType, sideStreet, direction, distance, distanceErr, combiSideStreet, scale, bar, barErr);
         sOutCombi = combiSideStreet;
+        if (sGuidanceActive && sProbeCode >= 0) {
+            // The probe's code, angle and side streets, at the real distance; never held back
+            sOutDisplayType = sProbeCode;
+            sOutDirection = sProbeAngle;
+            sOutSideStreet = sProbeSide >= 0 ? sProbeSide : sProbeCode < 64 ? 0 : 65535;
+            sOutSideFrom = null;
+            if (sProbeCombi >= 0) {
+                sOutCombi = sProbeCombi;
+                sSmoothCombi = sProbeCombi;
+            }
+            sHold = null;
+            sFrameHold = null;
+        }
     }
 
     private static void formatFrame(int displayType, int sideStreet, float direction, float distance, int distanceErr, int combiSideStreet, int scale, int bar, int barErr) {
@@ -3017,7 +3219,7 @@ public final class TurnFormat {
     }
 
     public static int getTbtBarErr() { return sOutBarErr; }
-    /** The frame's combined side street. */
+    /** The frame's combined side street: GPM's own, or the probe's. */
     public static int getTbtCombi() { return sOutCombi; }
     public static boolean isHeld() { return sFrameHold != null; }
     /** True while a turn distance countdown is actively shown on the cluster (not idle, cleared, or recalculating). */
@@ -3028,6 +3230,11 @@ public final class TurnFormat {
     /** The current turn's display has started inside its window. */
     public static boolean windowStarted() {
         return sWindowStarted;
+    }
+
+    /** Guidance is active (status 1 or 3): LaneLogger's perf-stat lines are written only then. */
+    static boolean guidanceActive() {
+        return sGuidanceActive;
     }
 
     /** The maneuver's count (see sManeuverGen), read without the lock. */
@@ -3267,12 +3474,17 @@ public final class TurnFormat {
         } else {
             sExactReadings++;
         }
+        int was = sAppKind;
         if (sExactReadings >= EXACT_READINGS) {
             sAppKind = APP_EXACT;
         } else if (sStepReadings >= STEPS_READINGS && sExactReadings == 0) {
             sAppKind = APP_STEPS;
         } else {
             sAppKind = APP_UNKNOWN;
+        }
+        if (sAppKind != was) {
+            LaneLogger.logAppKind(sAppKind == APP_STEPS ? "steps" : sAppKind == APP_EXACT ? "exact" : "unknown",
+                    sStepReadings, sExactReadings);
         }
     }
 
@@ -3466,6 +3678,7 @@ public final class TurnFormat {
         return sDistJump || (event >= 0 && sMeters < 0) || (event == 14 && sMeters == 0) || placeholder;
     }
     public static int hudType(int gpmDisplayType) {
+        if (sGuidanceActive && sProbeCode >= 0) return sProbeCode;
         if (!isArHudEnabled() || sCurrentEvent < 0 || sEffIcon <= 0) return gpmDisplayType;
         return sEffIcon;
     }
@@ -3555,6 +3768,7 @@ public final class TurnFormat {
         sLastTrapSent = -1;
         sLastTrapTime = 0;
         sTrapBar = 0;
+        sTrapWaitLogged = false;
         sHold = null;
         sFrameHold = null;
         sHoldSince = 0;

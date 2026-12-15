@@ -20,7 +20,9 @@ patches/universal/manifest:
 and copies the set's library lines (the library has no wrapper, so its own patch
 already fits every car with that stock library):
   <part> file <library> <md5 of the stock library> <patch> <md5 of the result>
-Lines for the same code are replaced, so running it again is safe.
+Lines for the same code are replaced, so running it again is safe, except the
+builds in BUILT_ELSEWHERE: another script makes those from source, so they are
+kept and the set's own build of that code is not listed.
 Needs the host lpatch (tools/lpatch/build.sh) and tools/requirements.txt.
 """
 import hashlib, os, subprocess, sys, tempfile
@@ -28,6 +30,14 @@ import hashlib, os, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 LPATCH = os.path.join(HERE, 'lpatch', 'lpatch-host')
+
+
+# (part, code md5) -> the script that builds it. The 260903 turn-by-turn apps are
+# also the Palisade's (lx2pe), whose set builds the same code without them.
+BUILT_ELSEWHERE = {
+    ('2_tbt', 'b0a8811e819ffa2cdb87a2dbc54905ec'): 'src/hud/build.sh',   # HKMC_GPM 260903
+    ('2_tbt', '16e7883de1f5382e086cadca85f73800'): 'src/hud/build.sh',   # HKMC_Navi_ExSL 260903
+}
 
 
 def md5(p):
@@ -75,6 +85,9 @@ def main():
             odex = os.path.join(stock, 'app', name + '.odex')
             code = os.path.join(t, name + '.code.dex')
             lp('odexdex', odex, code)
+            if (part, md5(code)) in BUILT_ELSEWHERE:
+                print('%s %s: code %s kept, built by %s' % (part, name, md5(code), BUILT_ELSEWHERE[(part, md5(code))]))
+                continue
             built = os.path.join(t, '%s.%s.dex' % (name, part))
             lp('delta', os.path.join(patches, patch), odex, built)   # the set's own build of this app
             cm, dm = md5(code), md5(built)

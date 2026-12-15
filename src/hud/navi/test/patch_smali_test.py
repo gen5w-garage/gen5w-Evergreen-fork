@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Host tests for the navigation app's driver-assist feed hook in src/hud/patch_hud_smali.py:
-NativeCall's sendClusterADASUnited gets one
+"""Host tests for the navigation app's driver-assist feed hooks in src/hud/patch_hud_smali.py:
+each of NativeCall's sendClusterADASUnited, sendClusterADAS20 and sendClusterADASParser gets one
 static call to LaneLogger as its first statement, passing its own parameters in order and taking
 no result, so every register, argument and the method's own code stay as they were; any other
 shape of the method stops the run. The base text is built from each edit's own anchor, so no app
@@ -33,6 +33,10 @@ HEAD = ".class public Lcom/mnsoft/navi/NativeCall;\n.super Ljava/lang/Object;\n\
 HOOKS = [
     (".method public static sendClusterADASUnited(I[I[D[Ljava/lang/String;[B)V", 8,
      "{p0 .. p4}", "tapAdasUnited(I[I[D[Ljava/lang/String;[B)V", 5),
+    (".method public static sendClusterADAS20(I[I[D[Ljava/lang/String;)V", 6,
+     "{p0, p1, p2, p3}", "tapAdas20(I[I[D[Ljava/lang/String;)V", 4),
+    (".method public static sendClusterADASParser([BI)V", 4,
+     "{p0, p1}", "tapAdasParser([BI)V", 2),
 ]
 BODY = """\
     sparse-switch p0, :sswitch_data_0
@@ -162,8 +166,9 @@ def test_lane_hook_in_the_drop():
     check(out is not None, "sendClusterData: the edits fit a base that mutes the lane frame")
     b = insns(out)
     i = b.index("const/16 v0, 0x17ef")
-    check(b[i + 1:i + 5] == ["if-ne p0, v0, :cond_b",
+    check(b[i + 1:i + 6] == ["if-ne p0, v0, :cond_b",
                              "invoke-static/range {p4 .. p4}, " + LOGGER + "sendCarLanesFrame([B)V",
+                             "invoke-static/range {p4 .. p4}, " + LOGGER + "logDroppedLane([B)V",
                              "return-void", ":cond_b"],
           "the lane frame goes to LaneLogger inside the drop, before its return")
     check(b.index("if-eqz v0, :cond_1f") < i, "only under phone guidance")
@@ -177,6 +182,37 @@ def test_lane_hook_in_the_drop():
 
 
 PARSER = ".method public static sendClusterParser([BI)V"
+# sendClusterParser: the lane frame (0x17ef) goes straight to the cluster's updateLaneInfo, except
+# under phone guidance (projectionRoute), when the base returns first: issue #42's second path
+PARSER_BODY = """\
+    sparse-switch p1, :sswitch_data_0
+
+    :goto_0
+    return-void
+
+    :sswitch_0
+    invoke-static {}, Lcom/mnsoft/navi/util/NaviConfig;->projectionRoute()Z
+
+    move-result v0
+
+    if-eqz v0, :cond_0
+
+    return-void
+
+    :cond_0
+    sget-object v0, Lcom/mnsoft/navi/message/a;->bs:Lcom/hkmc/cluster/NavigationCluster;
+
+    invoke-virtual {v0, p0}, Lcom/hkmc/cluster/NavigationCluster;->updateLaneInfo([B)V
+
+    goto :goto_0
+
+    :sswitch_data_0
+    .sparse-switch
+        0x17ef -> :sswitch_0
+    .end sparse-switch
+.end method
+"""
+LANE_SEND = "invoke-virtual {v0, p0}, Lcom/hkmc/cluster/NavigationCluster;->updateLaneInfo([B)V"
 NAVI_LOGGER_SRC = HERE.parents[0] / "src/com/mnsoft/navi/d/LaneLogger.java"
 
 
@@ -195,18 +231,28 @@ def test_lane_drops_kept():
     """Issue #42: under phone guidance the car navigation's lane frames never reach the cluster.
     Both of the base's drops stay as they are, and nothing of ours sends a lane frame."""
     # 1. sendClusterData's drop: covered by test_lane_hook_in_the_drop (the hook is inside it,
-    # before its return-void). What runs there is a static void call that takes no result.
+    # before its return-void). What runs there is two static void calls that take no result.
     src = NAVI_LOGGER_SRC.read_text()
-    for name in ("sendCarLanesFrame",):
+    for name in ("sendCarLanesFrame", "logDroppedLane"):
         b = body_of(src, name)
         check(b.lstrip("{").strip().startswith("try {") and "catch (Throwable" in b,
               f"{name}: all of it inside try/catch Throwable, so the drop's return-void is always reached")
     check(re.search(r"if \(frame == null \|\| !isCarLanesEnabled\(\)\) return;", body_of(src, "sendCarLanesFrame")),
           "sendCarLanesFrame: returns at once unless car_lanes is 1 (NaviLoggerTest: nothing for GPM while unset)")
 
-    # 2. sendClusterParser's drop: no edit there, so it stays as it is
+    # 2. sendClusterParser's drop: our only edit there is a log call at the start
     e = [x for x in EDITS[NATIVE_CALL] if x.method == PARSER]
-    check(not e, f"sendClusterParser: no edit (found {len(e)})")
+    check(len(e) == 1, f"sendClusterParser: one edit (found {len(e)})")
+    base = method(PARSER, 5, PARSER_BODY)
+    out = apply(base, e)
+    check(out is not None, "sendClusterParser: the edit fits a base that drops the lane frame")
+    b, o = insns(base), insns(out)
+    check(o[:2] == b[:2] and o[2] == "invoke-static {p0, p1}, " + LOGGER + "logSendClusterParser([BI)V" and o[3:] == b[2:],
+          "sendClusterParser: one log call added first thing; the rest, its lane drop included, unchanged")
+    i = o.index(LANE_SEND)
+    check(o[i - 6:i - 1] == ["invoke-static {}, Lcom/mnsoft/navi/util/NaviConfig;->projectionRoute()Z",
+                             "move-result v0", "if-eqz v0, :cond_0", "return-void", ":cond_0"],
+          "sendClusterParser: under phone guidance it still returns before updateLaneInfo")
 
     # 3. Nothing of ours sends a lane frame to the cluster: no edit calls updateLaneInfo, and the
     # navigation app's LaneLogger never does

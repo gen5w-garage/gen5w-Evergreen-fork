@@ -1,9 +1,12 @@
 package com.google.android.projection.sink.navigation;
 
 import android.os.SystemProperties;
+import java.io.File;
+import java.nio.file.Files;
 
 /**
- * The names GPM sends, through NameProbe's hooks: at most two lines (NameLines), the HUD's one.
+ * The name probe: its values and texts, the names GPM sends taken over only while it is on, the
+ * names sent again when it changes, and nothing while the car moves or after guidance.
  */
 public class NameProbeTest {
     private static int sPassed;
@@ -33,7 +36,7 @@ public class NameProbeTest {
     }
 
     /**
-     * GPM's turn manager: the two private senders and sendDestName, through
+     * GPM's turn manager as the probe reaches it: the two private senders and sendDestName, through
      * the hooks. The road name and the destination share the cluster's destination slot: GPM's
      * handler sends the road there while the next step is to carry on, sendDestName the destination.
      */
@@ -60,9 +63,52 @@ public class NameProbeTest {
         }
     }
 
+    private static String seen() {
+        return SystemProperties.get(NameProbe.SEEN_PROP, "");
+    }
+
+    private static void set(String v) {
+        SystemProperties.setForTest(NameProbe.PROP, v);
+    }
+
     public static void main(String[] args) throws Exception {
         SystemProperties.clearForTest();
         LaneLogger.resetSwitchCachesForTest();
+        NameProbe.resetForTest();
+
+        // Values
+        check("unset, empty and blanks are off", NameProbe.parse(null) == null && NameProbe.parse("") == null
+                && NameProbe.parse("   ") == null);
+        String[] p = NameProbe.parse("ruler:2:12");
+        check("ruler: all three targets", p != null && "rhd".equals(p[0]));
+        check("ruler: the line's number, then the columns, A at 10", "123456789A12\n223456789A12".equals(p[1]));
+        check("ruler: 80 columns end at H", NameProbe.parse("ruler:1:80")[1].endsWith("789H")
+                && NameProbe.parse("ruler:1:80")[1].length() == 80);
+        check("ruler: 8 lines of 80", NameProbe.parse("ruler:8:80")[1].length() == 8 * 80 + 7);
+        check("ruler: 0 or 9 lines, 0 or 81 columns, a word, a missing count are off",
+                NameProbe.parse("ruler:0:10") == null && NameProbe.parse("ruler:9:10") == null
+                && NameProbe.parse("ruler:2:0") == null && NameProbe.parse("ruler:2:81") == null
+                && NameProbe.parse("ruler:two:10") == null && NameProbe.parse("ruler:2") == null);
+        check("wide: W between the markers", "1WWWWWWWWA\n2WWWWWWWWA".equals(NameProbe.parse("wide:2:10")[1]));
+        check("words: one line, cut at the count", "01 02 03 04".equals(NameProbe.parse("words:11")[1])
+                && NameProbe.parse("words:120")[1].length() == 120 && NameProbe.parse("words:120")[1].indexOf('\n') < 0
+                && NameProbe.parse("words:121") == null);
+        check("glyphs: set 1 alone or by number, two lines", NameProbe.parse("glyphs")[1].equals(NameProbe.parse("glyphs:1")[1])
+                && NameProbe.parse("glyphs:3")[1].split("\n").length == 2 && NameProbe.parse("glyphs:4") == null);
+        check("glyphs: set 2 has a character outside the BMP", NameProbe.parse("glyphs:2")[1].codePointCount(0,
+                NameProbe.parse("glyphs:2")[1].length()) < NameProbe.parse("glyphs:2")[1].length());
+        check("text: \\n a break, \\\\ a backslash, other backslashes kept",
+                "Route 9 EAST\nRiverside \\ x\\y".equals(NameProbe.parse("Route 9 EAST\\nRiverside \\\\ x\\y")[1]));
+        check("text: a colon in it is text", "Exit 4: Elm St".equals(NameProbe.parse("Exit 4: Elm St")[1]));
+        p = NameProbe.parse("hr=ruler:1:5");
+        check("targets: given, in r h d order", p != null && "rh".equals(p[0]) && "12345".equals(p[1]));
+        check("targets: d alone", "d".equals(NameProbe.parse("d=Home")[0]));
+        check("targets: not r, h or d is text", "rhd".equals(NameProbe.parse("x=1")[0]) && "x=1".equals(NameProbe.parse("x=1")[1]));
+        check("seen: targets and the preset", "rhd:ruler:2:12".equals(NameProbe.seen("ruler:2:12", NameProbe.parse("ruler:2:12")))
+                && "rh:wide:1:5".equals(NameProbe.seen("hr=wide:1:5", NameProbe.parse("hr=wide:1:5"))));
+        check("seen: a text as its length", "d:text:4".equals(NameProbe.seen("d=Home", NameProbe.parse("d=Home"))));
+        check("seen: off, or empty when unset", "off".equals(NameProbe.seen("ruler:9:9", null)) && "".equals(NameProbe.seen("", null)));
+        check("seen: fits a property (91)", NameProbe.seen("rhd=glyphs:3", NameProbe.parse("rhd=glyphs:3")).length() <= 91);
 
         // Off: the names as GPM gives them
         Manager m = new Manager();
@@ -397,7 +443,108 @@ public class NameProbeTest {
             if (!hudOk) System.err.println("forHud: " + cps(in) + " -> " + cps(out) + " two " + cps(two));
         }
         check("20000 random names on the HUD: no break or separator, the same again, one line untouched, a join only where it fits", hudOk);
+        NameProbe.dest(m, "Home");
+        NameProbe.road(m, null);
 
+        // On (guidance active, parked): the names carry the text and are sent again at once
+        m.updateTPCrossroadName("Elm St");
+        int roads = m.roadSends, dests = m.destSends;
+        set("r=Route 9 EAST\\nRiverside");
+        check("set: changed", NameProbe.poll());
+        check("set: written back", "r:text:22".equals(seen()));
+        check("set: the road name sent again, with the text", m.roadSends == roads + 1 && "Route 9 EAST\nRiverside".equals(m.road));
+        check("set: not the destination (not a target, never sent)", m.destSends == dests);
+        check("set: HUD and destination as given (r only)", "Elm St".equals(NameProbe.hud("Elm St")) && "Home".equals(NameProbe.dest(m, "Home")));
+        check("unchanged: nothing sent", !NameProbe.poll() && m.roadSends == roads + 1);
+        m.updateTPCrossroadName("Oak Ave");
+        check("GPM's next name: the text still", "Route 9 EAST\nRiverside".equals(m.road));
+        set("r=words:40");
+        NameProbe.poll();
+        check("the probe's one line too wide: as it is (the cluster's own cut is what it shows)",
+                m.road.indexOf('\n') < 0 && NameLines.clusterWidth(m.road) > NameLines.CLUSTER_WIDTH);
+        set("r=Route 9 EAST\\nRiverside");
+        NameProbe.poll();
+
+        set("ruler:2:12");
+        NameProbe.poll();
+        check("all targets: road, HUD (line 1: the join doesn't fit) and destination", "123456789A12\n223456789A12".equals(m.road)
+                && "123456789A12".equals(NameProbe.hud("Oak Ave")) && "123456789A12\n223456789A12".equals(m.dest));
+        int destBefore = m.destSends;
+
+        set("hr=ruler:1:5");
+        NameProbe.poll();
+        check("destination dropped from the targets: sent again with GPM's own", m.destSends == destBefore + 1 && "Home".equals(m.dest));
+
+        set("ruler:9:9");
+        NameProbe.poll();
+        check("refused: off, written back", "off".equals(seen()) && "Oak Ave".equals(m.road) && "Oak Ave".equals(NameProbe.hud("Oak Ave")));
+
+        // Moving: as unset; stopped again: back
+        set("ruler:1:5");
+        NameProbe.poll();
+        check("parked: on", "12345".equals(m.road));
+        TurnFormat.onVehicleSpeed(20, true);
+        check("moving: off at the next read, GPM's name sent again", NameProbe.poll() && "Oak Ave".equals(m.road) && "".equals(seen()));
+        TurnFormat.onVehicleSpeed(0, true);
+        check("stopped: on again", NameProbe.poll() && "12345".equals(m.road));
+        TurnFormat.onVehicleSpeed(0, false);
+
+        // Guidance ended: off until read again (GPM clears its names itself)
+        NameProbe.stop();
+        check("stopped: names as given", "Oak Ave".equals(NameProbe.road(m, "Oak Ave")) && "Oak Ave".equals(NameProbe.hud("Oak Ave")));
+        check("stopped: the next read takes the switch again", NameProbe.poll() && "12345".equals(m.road));
+
+        // A manager without the senders: the probe still answers through the hooks
+        NameProbe.resetForTest();
+        set("ruler:1:3");
+        NameProbe.road(new Object(), "Elm St");
+        check("no senders: nothing thrown, the next name carries the text", NameProbe.poll() && "123".equals(NameProbe.road(null, "Elm St")));
+
+        // The destination slot's two senders: cleared, the slot gets the last name GPM sent there,
+        // and GPM's destination field is never changed
+        NameProbe.resetForTest();
+        set("");
+        Manager g = new Manager();
+        g.updateTPFlexibleDestinationName("Oak Ave");
+        g.mDestName = "Home";
+        g.sendDestName();
+        set("d=ruler:1:5");
+        check("destination slot: the text at once", NameProbe.poll() && "12345".equals(g.dest));
+        g.sendDestName();
+        check("sendDestName: the text, GPM's field as it was", "12345".equals(g.dest) && "Home".equals(g.mDestName));
+        g.updateTPFlexibleDestinationName("Oak Ave");
+        check("the road in the destination's place: the text", "12345".equals(g.dest));
+        g.sendDestName();
+        set("");
+        check("cleared: the last name GPM sent there", NameProbe.poll() && "Home".equals(g.dest));
+
+        // The probe's own text too: a ruler of four lines goes out as two
+        NameProbe.resetForTest();
+        set("ruler:4:12");
+        Manager four = new Manager();
+        four.updateTPCrossroadName("Elm St");
+        check("probe: four lines go out as two, the rest on the second", NameProbe.poll()
+                && "123456789A12\n223456789A12 \u00b7 323456789A12 \u00b7 423456789A12".equals(four.road)
+                && "123456789A12".equals(NameProbe.hud("Elm St")));
+
+        // The log line, escaped; the value is the operator's text, so it is there without detailed logs
+        File dir = Files.createTempDirectory("nameprobe").toFile();
+        File logs = new File(dir, "files/evergreen");
+        LaneLogger.setLogDirForTest(logs);
+        SystemProperties.setForTest("persist.eg.tbt_log", "1");
+        LaneLogger.resetSwitchCachesForTest();
+        set("A\\nB\tC");
+        NameProbe.poll();
+        Thread.sleep(2500);
+        String text = new String(Files.readAllBytes(new File(logs, "evergreen_tbt_aa.log").toPath()), "UTF-8");
+        check("log: one name-probe-set line, the break and the tab escaped",
+                text.contains("\tname-probe-set\tA\\\\nB\\tC\trhd:text:5\n"));
+        for (File f : logs.listFiles()) f.delete();
+        logs.delete();
+        new File(dir, "files").delete();
+        dir.delete();
+
+        NameProbe.resetForTest();
         SystemProperties.clearForTest();
         LaneLogger.resetSwitchCachesForTest();
         System.out.println("PASS: NameProbeTest (" + sPassed + " checks).");

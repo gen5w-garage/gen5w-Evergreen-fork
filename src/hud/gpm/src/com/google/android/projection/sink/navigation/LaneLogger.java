@@ -1,11 +1,16 @@
 package com.google.android.projection.sink.navigation;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.TimeUnit;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -17,11 +22,28 @@ import com.hkmc.cluster.NavigationCluster;
 
 public class LaneLogger {
     private static final String TAG = "Leafia";
-    // Each switch is the property persist.eg.<name>, on when 1.
+    // Each switch is the property persist.eg.<name>, on when 1. The package's install script sets
+    // the user-facing ones from EVERGREEN-* markers on the install drive.
     private static volatile Method sPropGet = null;
     private static volatile boolean sPropLogged = false;
+    // The log is in GPM's own files folder (evergreen/, 0700): only GPM's uid and root can read it.
     private static final String PKG = "com.google.android.projection.sink";
+    private static final String LOG_NAME = "evergreen_tbt_aa.log";
+    private static volatile File sLogDirForTest = null;
+    private static final String BUILD_HEADER = "EvergreenAALogger version=260903-lane-colours-v1\n";
+    private static final long MAX_SIZE = 16 * 1024 * 1024; // 16 MB
     private static final char[] HEX_CHARS = "0123456789abcdef".toCharArray();
+
+    private static final int QUEUE_CAPACITY = 2048;
+    private static final BlockingQueue<String> sQueue = new ArrayBlockingQueue<String>(QUEUE_CAPACITY);
+    private static volatile int sDropCount = 0;
+    private static volatile Thread sWorker = null;
+    private static final Object sInitLock = new Object();
+
+    private static volatile boolean sEnabledCache = false;
+    private static volatile long sLastCheckTime = 0;
+    private static volatile boolean sDetailedCache = false;
+    private static volatile long sLastDetailedCheckTime = 0;
 
     // --- Lane direction model & state ---
     public static class LaneDir {
@@ -166,7 +188,11 @@ public class LaneLogger {
             // The junction's epoch, frame, distance and unit as one snapshot: onCarFrame and onCarDist
             // change them together under the same lock, so a new epoch is never judged on the old
             // junction's distance
+            long w0 = System.nanoTime();
             synchronized (VERDICT_LOCK) {
+                long wait = System.nanoTime() - w0;
+                if (wait > LOCK_WAIT_NS) sLockWaits++;
+                if (wait > sLockWaitNsMax) sLockWaitNsMax = wait;
                 byte[] car = sLatestCarFrame;
                 if (car == null || car.length < 2 || (car[1] & 0xff) == 0) return VERDICT_NONE;
                 key = ((long) sCarJunctionEpoch << 32) | (gen & 0xffffffffL);
@@ -183,6 +209,10 @@ public class LaneLogger {
                 if (v == VERDICT_NONE) return VERDICT_NONE;
                 sVerdictKey = key;
                 sVerdict = v;
+            }
+            if (isEnabled()) {
+                enqueue(prefix("lane-verdict") + verdictName(sVerdict) + "\tcar=" + Math.round(carM) + (fine ? "" : "~")
+                        + "\tturn=" + Math.round(googleM) + "\tepoch=" + (key >>> 32) + "\tman=" + gen + "\n");
             }
             return sVerdict;
         } catch (Throwable t) {
@@ -218,6 +248,8 @@ public class LaneLogger {
 
     private static long sRangeKey = Long.MIN_VALUE;
     private static int sRangeVerdict = VERDICT_NONE;
+    private static long sRangeLogKey = Long.MIN_VALUE;
+    private static int sRangeLogVerdict = -1;
 
     /**
      * The current car junction's verdict for an app that sends no lanes (rangeVerdictFor): the app's
@@ -226,7 +258,7 @@ public class LaneLogger {
      * maneuver (tm[1], TurnFormat's count) as junctionVerdict's do, and so does unsure taken on two
      * points; unsure with either distance a range is taken again at each build, so a distance that
      * sharpens (a step edge, the app's fine reading) can still decide, while two readings a moment
-     * apart can't turn an unsure junction into the turn.
+     * apart can't turn an unsure junction into the turn. Logged as lane-range when it changes.
      */
     static int rangeVerdict(int[] tm) {
         try {
@@ -263,6 +295,14 @@ public class LaneLogger {
                     sRangeKey = key;
                     sRangeVerdict = v;
                 }
+                if (key == sRangeLogKey && v == sRangeLogVerdict) return v;
+                sRangeLogKey = key;
+                sRangeLogVerdict = v;
+            }
+            if (isEnabled() && turn != null) {
+                enqueue(prefix("lane-range") + verdictName(v) + "\tcar=" + Math.round(carM) + (fine ? "" : "~")
+                        + "\tturn=" + Math.round(turn[0]) + (turn[2] > 0.0f ? "" : ".." + Math.round(turn[1]))
+                        + "\tepoch=" + (key >>> 32) + "\tman=" + gen + "\n");
             }
             return v;
         } catch (Throwable t) {
@@ -277,6 +317,16 @@ public class LaneLogger {
 
     public static int rangeVerdictForTest(int[] tm) {
         return rangeVerdict(tm);
+    }
+
+    static String verdictName(int v) {
+        switch (v) {
+            case VERDICT_BEFORE: return "before";
+            case VERDICT_TURN: return "turn";
+            case VERDICT_UNSURE: return "unsure";
+            case VERDICT_PAST: return "past";
+            default: return "none";
+        }
     }
 
     /** For tests: the current junction's verdict, taken now if it can be. */
@@ -315,6 +365,7 @@ public class LaneLogger {
     private static volatile float sLatestCarDistStep = 0.0f;
 
     private static volatile boolean sCarAllActive = false;
+    private static volatile String sLastDecisionKey = "";
 
     /** What the lane box's distance is: none (an empty box), a car junction's own, or the turn's (the card's). */
     public static final int BOX_EMPTY = 0, BOX_JUNCTION = 1, BOX_TURN = 2;
@@ -338,7 +389,33 @@ public class LaneLogger {
         sMockNow = nowMs;
     }
 
+    public static boolean isEnabled() {
+        long now = SystemClock.uptimeMillis();
+        if (now - sLastCheckTime > 2000) {
+            sLastCheckTime = now;
+            sEnabledCache = switchOn("tbt_log");
+        }
+        return sEnabledCache;
+    }
+
     /** A system property, or "" when it is unset or can't be read. The process's first read is logged once. */
+    private static volatile Method sPropSet = null;
+
+    /** Sets a property (GPM runs as the system user, which may set debug.*); false when it can't. */
+    static boolean setProp(String key, String value) {
+        try {
+            Method set = sPropSet;
+            if (set == null) {
+                set = Class.forName("android.os.SystemProperties").getMethod("set", String.class, String.class);
+                sPropSet = set;
+            }
+            set.invoke(null, key, value);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     static String prop(String key) {
         String value = "";
         String failed = null;
@@ -368,6 +445,41 @@ public class LaneLogger {
         return "1".equals(prop("persist.eg." + name));
     }
 
+    /** persist.eg.detailed_logs: destination, street and crossroad names go in the log only when 1. */
+    static boolean isDetailed() {
+        long now = SystemClock.uptimeMillis();
+        if (now - sLastDetailedCheckTime > 2000) {
+            sLastDetailedCheckTime = now;
+            sDetailedCache = "1".equals(prop("persist.eg.detailed_logs"));
+        }
+        return sDetailedCache;
+    }
+
+    /**
+     * A name as logged: itself with detailed logs, else only its length ("<n chars>"). Some apps put
+     * a line break in a name (a road, then its direction), so it is written escaped (escape()).
+     */
+    static String name(String s) {
+        if (s == null || s.length() == 0) return "";
+        return isDetailed() ? escape(s) : "<" + s.codePointCount(0, s.length()) + " chars>";
+    }
+
+    /** Text for one field of a log line: backslash, line feed, carriage return and tab as \\, \n, \r and \t. */
+    static String escape(String s) {
+        if (s == null) return "";
+        StringBuilder b = null;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            String e = c == '\\' ? "\\\\" : c == '\n' ? "\\n" : c == '\r' ? "\\r" : c == '\t' ? "\\t" : null;
+            if (e != null && b == null) b = new StringBuilder(s.length() + 8).append(s, 0, i);
+            if (b != null) {
+                if (e != null) b.append(e);
+                else b.append(c);
+            }
+        }
+        return b == null ? s : b.toString();
+    }
+
     /** <GPM's files folder>/evergreen (read-only path resolution without creating directories). */
     static File appEvergreenDir() {
         File files = null;
@@ -380,6 +492,22 @@ public class LaneLogger {
         return new File(files, "evergreen");
     }
 
+    /** <GPM's files folder>/evergreen, created 0700 if need be. */
+    private static File logDir() {
+        File dir = sLogDirForTest;
+        if (dir == null) {
+            dir = appEvergreenDir();
+        }
+        if (!dir.isDirectory()) dir.mkdirs();
+        dir.setReadable(false, false);
+        dir.setWritable(false, false);
+        dir.setExecutable(false, false);
+        dir.setReadable(true, true);
+        dir.setWritable(true, true);
+        dir.setExecutable(true, true);
+        return dir;
+    }
+
     private static Context currentApplication() {
         try {
             return (Context) Class.forName("android.app.ActivityThread").getMethod("currentApplication").invoke(null);
@@ -389,10 +517,155 @@ public class LaneLogger {
     }
 
     // Testing hooks
+    public static void setLogDirForTest(File dir) {
+        sLogDirForTest = dir;
+    }
+
     public static void resetSwitchCachesForTest() {
         sLastNightHoldCheckTime = Long.MIN_VALUE / 4;
+        sLastCheckTime = 0;
         sLastCarLanesCheckTime = 0;
+        sLastDetailedCheckTime = 0;
         sLastLaneBoxCheckTime = Long.MIN_VALUE / 4;
+    }
+
+    private static void ensureWorker() {
+        if (sWorker != null && sWorker.isAlive()) {
+            return;
+        }
+        synchronized (sInitLock) {
+            if (sWorker == null || !sWorker.isAlive()) {
+                sWorker = new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        workerLoop();
+                    }
+                }, "EvergreenAALogger");
+                sWorker.setDaemon(true);
+                sWorker.start();
+            }
+        }
+    }
+
+    private static void enqueue(String line) {
+        try {
+            if (!isEnabled()) {
+                return;
+            }
+            ensureWorker();
+            if (!sQueue.offer(line)) {
+                sDropCount++;
+            }
+        } catch (Throwable t) {
+            // Never throw
+        }
+    }
+
+    private static void rotateLogs(File logFile) {
+        try {
+            String path = logFile.getPath();
+            for (int i = 2; i >= 1; i--) {
+                File src = new File(path + "." + i);
+                if (src.exists()) {
+                    File dst = new File(path + "." + (i + 1));
+                    if (dst.exists()) dst.delete();
+                    src.renameTo(dst);
+                }
+            }
+            File r1 = new File(path + ".1");
+            if (r1.exists()) r1.delete();
+            logFile.renameTo(r1);
+        } catch (Throwable t) {
+        }
+    }
+
+    private static FileOutputStream openLog(File logFile) throws java.io.IOException {
+        boolean isNew = !logFile.exists() || logFile.length() == 0;
+        FileOutputStream fos = new FileOutputStream(logFile, true);
+        if (isNew) {
+            String header = System.currentTimeMillis() + "\t" + SystemClock.uptimeMillis() + "\theader\t" + BUILD_HEADER;
+            fos.write(header.getBytes("UTF-8"));
+        }
+        return fos;
+    }
+
+    private static void workerLoop() {
+        FileOutputStream fos = null;
+        File logFile = null;
+        long lastFlush = System.currentTimeMillis();
+        long lastSeen = lastFlush;
+
+        while (true) {
+            try {
+                String line = sQueue.poll(1000, TimeUnit.MILLISECONDS);
+                perfTick(SystemClock.uptimeMillis());
+                if (!sTurnImageQueue.isEmpty()) writeTurnImages();
+
+                // A log removed while open (Clear Logs) starts again as a new file.
+                long nowMs = System.currentTimeMillis();
+                if (fos != null && nowMs - lastSeen > 1000) {
+                    lastSeen = nowMs;
+                    if (!logFile.exists()) {
+                        try { fos.close(); } catch (Throwable ignored) {}
+                        fos = null;
+                    }
+                }
+
+                if (sDropCount > 0) {
+                    int drops = sDropCount;
+                    sDropCount = 0;
+                    String dropMsg = System.currentTimeMillis() + "\t" + SystemClock.uptimeMillis() + "\tqueue-drops\t" + drops + "\n";
+                    if (fos == null) {
+                        logFile = new File(logDir(), LOG_NAME);
+                        fos = openLog(logFile);
+                    }
+                    fos.write(dropMsg.getBytes("UTF-8"));
+                }
+
+                if (line != null) {
+                    if (logFile != null && logFile.exists() && logFile.length() > MAX_SIZE) {
+                        if (fos != null) {
+                            try { fos.close(); } catch (Throwable ignored) {}
+                            fos = null;
+                        }
+                        rotateLogs(logFile);
+                    }
+
+                    if (fos == null) {
+                        logFile = new File(logDir(), LOG_NAME);
+                        fos = openLog(logFile);
+                    }
+
+                    fos.write(line.getBytes("UTF-8"));
+
+                    boolean forceFlush = line.contains("\tstatus\t") || line.contains("\traw-status\t");
+                    long now = System.currentTimeMillis();
+                    if (forceFlush || (now - lastFlush > 1000)) {
+                        fos.flush();
+                        lastFlush = now;
+                    }
+                } else {
+                    if (fos != null) {
+                        fos.flush();
+                        lastFlush = System.currentTimeMillis();
+                    }
+                    if (!isEnabled()) {
+                        if (fos != null) {
+                            try { fos.close(); } catch (Throwable ignored) {}
+                            fos = null;
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                if (fos != null) {
+                    try { fos.close(); } catch (Throwable ignored) {}
+                    fos = null;
+                }
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException ignored) {}
+            }
+        }
     }
 
     public static String bytesToHex(byte[] bytes, int start, int length) {
@@ -427,6 +700,10 @@ public class LaneLogger {
         } catch (Throwable t) {
             return -1;
         }
+    }
+
+    private static String prefix(String kind) {
+        return System.currentTimeMillis() + "\t" + SystemClock.uptimeMillis() + "\t" + kind + "\t";
     }
 
     private static int readVarint(byte[] buf, int offset) {
@@ -509,6 +786,14 @@ public class LaneLogger {
         int[] out = new int[keys.size()];
         for (int i = 0; i < out.length; i++) out[i] = keys.get(i);
         return out;
+    }
+
+    /** The trip's stop order changed (TurnFormat.onDestinationKeys): numbers only. */
+    static void logStopOrder(int destinations, int order, String how) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("stop-order") + destinations + "\t" + order + "\t" + how + "\n");
+        } catch (Throwable t) {}
     }
 
     // --- S Blob parsing (Event 33) ---
@@ -687,6 +972,7 @@ public class LaneLogger {
             sLastStepLanes = !stepLanes.isEmpty() && isLaneBoxEnabled() ? stepLanes : null;
             Set<String> lit = getGoogleHighlightedDirections(stepLanes);
             boolean slightOnly = lit != null && !lit.contains("S") && (lit.contains("sl") || lit.contains("sr"));
+            logRawManeuver(mType, mExit, mAngle, stepLanes.size(), slightOnly);
             TurnFormat.onRawManeuver(mType, mExit, mAngle, slightOnly);
         } catch (Throwable t) {
             // Never throw
@@ -785,6 +1071,7 @@ public class LaneLogger {
                     if (hasAnyHl) break;
                 }
 
+                StringBuilder details = isEnabled() ? new StringBuilder() : null;
                 for (int k = 0; k < numLanes; k++) {
                     List<LaneDir> dirs = stepLanes.get(k);
                     int[] pcs = nativePcs[k];
@@ -794,6 +1081,7 @@ public class LaneLogger {
                         outFrame[19 + 3 * k] = (byte) pcs[0];
                         outFrame[20 + 3 * k] = 0;
                         outFrame[21 + 3 * k] = 0;
+                        if (details != null) details.append("L").append(k).append("=").append(pcs[0]).append(col == 1 ? "W" : "G").append(" ");
                     } else if (dirs.size() == 2) {
                         int shape0 = dirs.get(0).shape;
                         int shape1 = dirs.get(1).shape;
@@ -807,6 +1095,7 @@ public class LaneLogger {
                             outFrame[19 + 3 * k] = 0x10;
                             outFrame[20 + 3 * k] = 0x12;
                             outFrame[21 + 3 * k] = 0;
+                            if (details != null) details.append("L").append(k).append("=10/12(").append(Integer.toHexString(status)).append(") ");
                         } else if ((shape0 == 1 && shape1 == 4) || (shape0 == 4 && shape1 == 1)) {
                             LaneDir stDir = (shape0 == 1) ? dirs.get(0) : dirs.get(1);
                             LaneDir ltDir = (shape0 == 4) ? dirs.get(0) : dirs.get(1);
@@ -817,6 +1106,7 @@ public class LaneLogger {
                             outFrame[19 + 3 * k] = 0x09;
                             outFrame[20 + 3 * k] = 0x0c;
                             outFrame[21 + 3 * k] = 0;
+                            if (details != null) details.append("L").append(k).append("=09/0c(").append(Integer.toHexString(status)).append(") ");
                         } else {
                             int hlCount = (dirs.get(0).highlighted ? 1 : 0) + (dirs.get(1).highlighted ? 1 : 0);
                             int chosenPiece;
@@ -834,6 +1124,7 @@ public class LaneLogger {
                             outFrame[19 + 3 * k] = (byte) chosenPiece;
                             outFrame[20 + 3 * k] = 0;
                             outFrame[21 + 3 * k] = 0;
+                            if (details != null) details.append("L").append(k).append("=fallbackCombo(").append(shape0).append("/").append(shape1).append(") ");
                         }
                     } else {
                         int hlCount = 0;
@@ -858,8 +1149,10 @@ public class LaneLogger {
                         outFrame[19 + 3 * k] = (byte) chosenPiece;
                         outFrame[20 + 3 * k] = 0;
                         outFrame[21 + 3 * k] = 0;
+                        if (details != null) details.append("L").append(k).append("=fallbackMulti(").append(dirs.size()).append(") ");
                     }
                 }
+                logLaneColour("S", "ok", details != null ? details.toString().trim() : "");
                 return outFrame;
             } else {
                 boolean hasAny02 = false;
@@ -869,16 +1162,21 @@ public class LaneLogger {
                         break;
                     }
                 }
+                StringBuilder details = isEnabled() ? new StringBuilder() : null;
                 for (int k = 0; k < numLanes; k++) {
                     int col = hasAny02 ? ((nativeStatus[k] == 2) ? 0x01 : 0x03) : 0x01;
                     outFrame[3 + k] = (byte) col;
                     outFrame[19 + 3 * k] = (byte) (nativePcs[k].length > 0 ? nativePcs[k][0] : 0);
                     outFrame[20 + 3 * k] = 0;
                     outFrame[21 + 3 * k] = 0;
+                    if (details != null) details.append("L").append(k).append("=").append(col == 1 ? "W" : "G").append(" ");
                 }
+                String reason = (stepLanes == null) ? "no-S-data" : "size-mismatch";
+                logLaneColour("fallback", reason, details != null ? details.toString().trim() : "");
                 return outFrame;
             }
         } catch (Throwable t) {
+            logLaneColour("fallback", "exception-" + t.getClass().getSimpleName(), "");
             return stockFrame;
         }
     }
@@ -1117,35 +1415,45 @@ public class LaneLogger {
             Set<String> H = null;
             byte[] chosen = null;
             int box = BOX_EMPTY;
-            String mode = "none";
+            String mode = "none", reason;
+            String where = "car=" + (car ? Math.round(carM) : -1) + "/" + (tm != null ? tm[0] : -1) + " " + verdictName(car ? verdict : VERDICT_NONE);
 
             if (!appLanes && car) {
                 // An app without lanes: the car's lanes by where its junction is against the turn
+                where = "car=" + Math.round(carM) + "/" + (tm != null ? tm[0] : -1) + " " + verdictName(range);
                 if (carLanes && range == VERDICT_BEFORE) {
                     chosen = carLanesToward(carFrame, STRAIGHT);
+                    reason = "junction-before-turn straight";
                     if (chosen == null) {
                         chosen = carLanesUnlit(carFrame);
+                        reason = "junction-before-turn none-lit";
                     }
                     box = BOX_JUNCTION;
                     mode = "car-all";
                 } else if (carLanes && range == VERDICT_TURN) {
                     chosen = carLanesAtTurn(carFrame, sLatestCarDistFine, TurnFormat.laneTurn());
+                    reason = "turn";
                     if (chosen == null) {
                         chosen = carLanesUnlit(carFrame);
+                        reason = "turn none-lit";
                     }
                     box = BOX_TURN;
                     mode = "car-all";
                 } else if (range == VERDICT_PAST) {
-                    // past the turn: an empty box
+                    reason = "past";
                 } else if (carLanes && carFresh()) {
                     chosen = carLanesUnlit(carFrame);
                     box = BOX_JUNCTION;
                     mode = "car-all";
+                    reason = (range == VERDICT_NONE ? "undecided" : verdictName(range)) + " none-lit";
+                } else {
+                    reason = verdictName(range) + " no-google-lanes";
                 }
             } else if (carLanes && verdict == VERDICT_BEFORE) {
                 chosen = carLanesEverywhere(carFrame, true);
                 box = BOX_JUNCTION;
                 mode = "car-all";
+                reason = "junction-before-turn " + (sStraightColoured ? "straight" : "all-white");
             } else if (carLanes && verdict == VERDICT_TURN) {
                 box = BOX_TURN;
                 if (appLanes) {
@@ -1153,30 +1461,40 @@ public class LaneLogger {
                     if (H != null && !H.isEmpty()) chosen = carLanesToward(carFrame, H);
                     if (chosen != null) {
                         mode = "car";
+                        reason = "ok";
                         byte[] picked = carLanesPicked(chosen, carFrame, in.stepLanes);
                         if (picked != null) {
                             chosen = picked;
+                            reason = "ok picked";
                         }
                     } else {
                         chosen = googleFrame;
                         mode = "google";
+                        reason = "turn-colour-failed";
                     }
                 } else {
                     chosen = carLanesAtTurn(carFrame, sLatestCarDistFine, TurnFormat.laneTurn());
+                    reason = "turn";
                     if (chosen == null) {
                         chosen = carLanesEverywhere(carFrame, false);
+                        reason = "turn all-white";
                     }
                     mode = "car-all";
                 }
             } else {
+                reason = car ? (verdict == VERDICT_NONE ? "undecided" : verdictName(verdict)) : "no-car-junction";
                 if (carLanes && !appLanes && carFresh()) {
                     chosen = carLanesEverywhere(carFrame, false);
                     box = BOX_JUNCTION;
                     mode = "car-all";
+                    reason += " all-white";
                 } else if (appLanes && due) {
                     chosen = googleFrame;
                     box = BOX_TURN;
                     mode = "google";
+                    reason += " turn-due";
+                } else {
+                    reason += appLanes ? " turn-not-due" : " no-google-lanes";
                 }
             }
             if (chosen == null) {
@@ -1189,6 +1507,18 @@ public class LaneLogger {
 
             // In daylight the cluster's theme is white, so the lanes to use are blue there
             chosen = daylight(chosen);
+
+            // Log decision on change
+            String carHex = (carFrame != null) ? bytesToHex(carFrame, 0, Math.min(carFrame.length, 43)) : "none";
+            String outHex = bytesToHex(chosen, 0, Math.min(chosen.length, 43));
+            String decisionKey = mode + "\t" + reason + "\t" + outHex;
+            if (!decisionKey.equals(sLastDecisionKey)) {
+                sLastDecisionKey = decisionKey;
+                if (isEnabled()) {
+                    String hStr = (H != null) ? H.toString() : "[]";
+                    enqueue(prefix("lane-hybrid") + "mode=" + mode + "\treason=" + reason + " " + where + "\tH=" + hStr + "\tcar=" + carHex + "\tout=" + outHex + "\n");
+                }
+            }
             return chosen;
         } catch (Throwable t) {
             sCarAllActive = false;
@@ -1228,6 +1558,8 @@ public class LaneLogger {
     /** For tests: the night mode the car last set (1 night, 0 day, -1 not set). */
     public static void setNightForTest(int night) { sNight = night; }
 
+    private static volatile boolean sStraightColoured = false;
+
     /**
      * The car's lane frame for a junction Google gives no lanes for. With straightThrough, straight
      * pieces are white and the rest grey (each piece coloured as for Google's highlighted directions,
@@ -1258,6 +1590,7 @@ public class LaneLogger {
                 straight.add("S");
                 coloured = carLanesToward(carFrame, straight);
             }
+            sStraightColoured = coloured != null;
             return coloured != null ? coloured : white;
         } catch (Throwable t) {
             return null;
@@ -1497,7 +1830,9 @@ public class LaneLogger {
         if (send) {
             if (cluster != null) {
                 cluster.updateRemainDis(65535, 15, 15, 0);
+                countSend(SEND_REMAIN);
             }
+            logClusterRemainDis(65535, 15, 15);
         }
     }
 
@@ -1591,13 +1926,17 @@ public class LaneLogger {
      * are blanked after it, since GPM's own blank may have gone first.
      */
     private static boolean sendLaneFrame(NavigationCluster cluster, String laneHex, byte[] frame, int gen) {
+        logLanes(laneHex, frame);
         cluster.updateLaneInfo(frame);
+        countSend(SEND_LANES);
         if (gen == sLaneGen) return true;
         synchronized (LANE_SEND_LOCK) {
             sLastSentFrameHex = null;
         }
         byte[] blank = EMPTY_LANE_FRAME.clone();
+        logLanes("", blank);
         cluster.updateLaneInfo(blank);
+        countSend(SEND_LANES);
         forceBlankRemainDis(cluster);
         return false;
     }
@@ -1658,7 +1997,74 @@ public class LaneLogger {
         } catch (Throwable t) {}
     }
 
+    // --- On-car stats: one perf-stat line a minute while guidance is active, formatted on the
+    // logger thread. The counters are primitives, bumped where the work is done (no allocation);
+    // a count lost to two threads at once doesn't matter for a minute's figures.
+    public static final int SEND_TBT = 0, SEND_TRAP = 1, SEND_LANES = 2, SEND_REMAIN = 3, SEND_HUD = 4,
+            SEND_GPM_SUB = 5, SEND_GPM_CROSSROAD = 6, SEND_GPM_TURNLIST = 7, SEND_GPM_LANES = 8;
+    private static final String[] SEND_NAMES = {"tbt", "trap", "lanes", "remain", "hud", "gpm-sub", "gpm-crossroad",
+            "gpm-turnlist", "gpm-lanes"};
+    private static final long[] sSends = new long[SEND_NAMES.length];
+    private static volatile long sBoxCalls = 0, sBoxBuilds = 0, sBoxNs = 0, sBoxNsMax = 0, sLockWaits = 0, sLockWaitNsMax = 0;
+    static final long PERF_STAT_MS = 60000;
+    /** A wait for the verdict's lock longer than this is counted. */
+    static final long LOCK_WAIT_NS = 100000;
+    private static long sLastPerfStat = 0; // the logger thread's
     private static volatile Runnable sBoxProbeBeginForTest = null, sBoxProbeEndForTest = null;
+
+    /** One send to the cluster of this kind (ours, or GPM's own as its log hooks see them). */
+    static void countSend(int kind) {
+        sSends[kind]++;
+    }
+
+    /**
+     * The minute's figures, and back to 0: box calls and builds, their time (µs, total and the
+     * longest), waits for the verdict's lock over LOCK_WAIT_NS (and the longest, µs), and the
+     * sends to the cluster by kind.
+     */
+    static String perfStatLine() {
+        long calls = sBoxCalls, builds = sBoxBuilds, ns = sBoxNs, max = sBoxNsMax, waits = sLockWaits, waitMax = sLockWaitNsMax;
+        sBoxCalls = 0;
+        sBoxBuilds = 0;
+        sBoxNs = 0;
+        sBoxNsMax = 0;
+        sLockWaits = 0;
+        sLockWaitNsMax = 0;
+        StringBuilder b = new StringBuilder();
+        b.append("box=").append(calls).append("\tbuilds=").append(builds).append("\tbox-us=").append(ns / 1000)
+                .append("\tbox-max-us=").append(max / 1000).append("\tlock-waits=").append(waits)
+                .append("\tlock-max-us=").append(waitMax / 1000).append("\tsends=");
+        for (int k = 0; k < sSends.length; k++) {
+            long n = sSends[k];
+            sSends[k] = 0;
+            b.append(k > 0 ? "," : "").append(SEND_NAMES[k]).append(':').append(n);
+        }
+        return b.toString();
+    }
+
+    /** On the logger thread, each pass: a perf-stat line once PERF_STAT_MS has passed, while guidance is active. */
+    private static void perfTick(long now) {
+        if (sLastPerfStat == 0) {
+            sLastPerfStat = now;
+            return;
+        }
+        if (now - sLastPerfStat < PERF_STAT_MS) return;
+        sLastPerfStat = now;
+        String line = perfStatLine();
+        if (TurnFormat.guidanceActive()) enqueue(prefix("perf-stat") + line + "\n");
+    }
+
+    /** For tests: a perf-stat pass now, as if PERF_STAT_MS had passed. */
+    public static void perfTickForTest() {
+        long now = SystemClock.uptimeMillis();
+        sLastPerfStat = now - PERF_STAT_MS;
+        perfTick(now);
+    }
+
+    /** For tests: the minute's figures (perfStatLine), read and reset. */
+    public static String perfStatForTest() {
+        return perfStatLine();
+    }
 
     /** For tests: run begin and end around each box rebuild (refreshBox) on its own thread. */
     public static void setBoxProbeForTest(Runnable begin, Runnable end) {
@@ -1685,9 +2091,14 @@ public class LaneLogger {
     private static void refreshBox(NavigationCluster cluster, float dist, int unit, boolean force) {
         Runnable probe = sBoxProbeBeginForTest;
         if (probe != null) probe.run();
+        long t0 = System.nanoTime();
         try {
             refreshBoxTimed(cluster, dist, unit, force);
         } finally {
+            long dt = System.nanoTime() - t0;
+            sBoxCalls++;
+            sBoxNs += dt;
+            if (dt > sBoxNsMax) sBoxNsMax = dt;
             probe = sBoxProbeEndForTest;
             if (probe != null) probe.run();
         }
@@ -1700,6 +2111,19 @@ public class LaneLogger {
             sLastPhoneLanes = in;
         }
         if (in.gen != sLaneGen) return;
+        byte[] probe = sLaneProbeFrame;
+        if (probe != null) {
+            // The lane probe's frame, as it is: nothing is chosen, coloured or held back
+            sKeyIn = null;
+            if (shouldSendFrame(probe)) {
+                if (sendLaneFrame(cluster, in.hex, probe.clone(), in.gen)) {
+                    laneBox(cluster, hasLanes(probe), dist, unit, in.gen);
+                }
+            } else if (sLanesActive) {
+                dispatchLaneBoxDistance(cluster, dist, unit, in.gen);
+            }
+            return;
+        }
         if (boxWaits()) {
             // The turn display holds its frame: the lanes stay with it
             if (sLanesActive) dispatchLaneBoxDistance(cluster, dist, unit, in.gen);
@@ -1730,6 +2154,7 @@ public class LaneLogger {
         sKeyTurn = turnKey;
         sKeyNight = sNight;
         sKeyFlags = flags;
+        sBoxBuilds++;
         byte[] built = build(in, tm, verdict, range, due);
         if (shouldSendFrame(built)) {
             if (sendLaneFrame(cluster, in.hex, built, in.gen)) {
@@ -1801,10 +2226,17 @@ public class LaneLogger {
             sLatestCarFrame = null;
             sLatestCarDistMeters = -1f;
             sCarJunctionEpoch = 0;
+            sLastDecisionKey = "";
             sLastStepLanes = null;
             sLastHudUnit = -1;
             sLastHudTenths = -1;
             sLastHudInt = -1;
+            synchronized (CAR_SPEED_LOCK) {
+                sLastCarSpeed = Integer.MIN_VALUE;
+                sLastCarSpeedValid = false;
+                sLastCarSpeedLogTime = Long.MIN_VALUE / 4;
+                sCarSpeedCalls = 0;
+            }
         } catch (Throwable t) {}
     }
 
@@ -1815,6 +2247,8 @@ public class LaneLogger {
             sVerdict = VERDICT_NONE;
             sRangeKey = Long.MIN_VALUE;
             sRangeVerdict = VERDICT_NONE;
+            sRangeLogKey = Long.MIN_VALUE;
+            sRangeLogVerdict = -1;
         }
         sBoxKind = BOX_EMPTY;
         sTurnLanesDue = false;
@@ -1830,6 +2264,41 @@ public class LaneLogger {
     private static volatile int sLastHudUnit = -1;
     private static volatile int sLastHudTenths = -1;
     private static volatile int sLastHudInt = -1;
+
+    private static final Object CAR_SPEED_LOCK = new Object();
+    private static int sLastCarSpeed = Integer.MIN_VALUE;
+    private static boolean sLastCarSpeedValid = false;
+    private static long sLastCarSpeedLogTime = Long.MIN_VALUE / 4;
+    private static int sCarSpeedCalls = 0;
+
+    /**
+     * Log GPM's VehicleInfoListener.onVehicleSpeedChanged callback (stored into sink/b/l.nY):
+     * raw value, validity, derived m/s assuming km/h (matching SensorSource.convertSpeedUnit),
+     * and callback count since last line so unit and rate are visible beside Google's distance.
+     */
+    public static void logCarSpeed(int rawSpeed, boolean valid) {
+        try {
+            if (!isEnabled()) return;
+            long n = now();
+            int callsToLog = -1;
+            synchronized (CAR_SPEED_LOCK) {
+                sCarSpeedCalls++;
+                if (rawSpeed != sLastCarSpeed || valid != sLastCarSpeedValid || n - sLastCarSpeedLogTime >= 1000L) {
+                    callsToLog = sCarSpeedCalls;
+                    sCarSpeedCalls = 0;
+                    sLastCarSpeed = rawSpeed;
+                    sLastCarSpeedValid = valid;
+                    sLastCarSpeedLogTime = n;
+                }
+            }
+            if (callsToLog > 0) {
+                float mpsKmh = rawSpeed * 0.277778f;
+                enqueue(prefix("car-speed") + rawSpeed + "\tvalid=" + (valid ? 1 : 0)
+                        + "\tmps_if_kmh=" + String.format(java.util.Locale.US, "%.2f", mpsKmh)
+                        + "\tcalls=" + callsToLog + "\n");
+            }
+        } catch (Throwable t) {}
+    }
 
     /** Sends the HUD distance (updateTBTSubInfo2C) when its displayed int/tenths/unit change. */
     public static void sendHudDistIfChanged(NavigationCluster cluster, float dist, int unit) {
@@ -1851,6 +2320,7 @@ public class LaneLogger {
                 }
                 logClusterTbtSubInfo2C(unit, tenths, intPart, 0, 0, 0, 0, 0, 0);
                 cluster.updateTBTSubInfo2C(unit, tenths, intPart, 0, 0, 0, 0, 0, 0);
+                countSend(SEND_HUD);
             }
         } catch (Throwable t) {}
     }
@@ -1887,8 +2357,372 @@ public class LaneLogger {
                     sRemainDrawn = true;
                 }
                 cluster.updateRemainDis(intPart, unit, tenths, 0);
+                countSend(SEND_REMAIN);
+                logClusterRemainDis(intPart, unit, tenths);
                 if (gen != sLaneGen) forceBlankRemainDis(cluster);
             }
+        } catch (Throwable t) {}
+    }
+
+    public static void logClusterRemainDis(int dist, int unit, int tenths) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("cluster-RemainDis") + dist + "\t" + unit + "\t" + tenths + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logLaneColour(String src, String reason, String details) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("lane-colour") + "src=" + src + "\treason=" + reason + "\t" + details + "\n");
+        } catch (Throwable t) {}
+    }
+
+    // --- Turn pictures ---
+    // The head unit sets up the phone's navigation service for symbols only (ENUM), so no app sends the
+    // turn message's picture. With debug.eg.nav_image=1 (not persistent) a session that starts asks for
+    // pictures (IMAGE) instead; each new picture is kept beside the log as turnimg-*, so what the apps
+    // draw can be seen.
+    public static final String NAV_IMAGE_PROP = "debug.eg.nav_image";
+    static final int TURN_IMAGES_MAX = 200;
+    private static final Set<Long> sTurnImageCrcs = new HashSet<Long>();
+    private static int sTurnImageCount = 0;
+    private static final BlockingQueue<Object[]> sTurnImageQueue = new ArrayBlockingQueue<Object[]>(8);
+
+    /** GalReceiver.init, as it sets up the navigation service: true asks the phone for turn pictures. */
+    public static boolean navImageMode() {
+        boolean on = false;
+        try {
+            on = "1".equals(prop(NAV_IMAGE_PROP));
+        } catch (Throwable t) {}
+        try {
+            if (isEnabled()) enqueue(prefix("nav-cluster-type") + (on ? "IMAGE" : "ENUM") + "\n");
+        } catch (Throwable t) {}
+        return on;
+    }
+
+    // --- The protocol version asked of the phone ---
+    // The library asks the phone for protocol 1.6, which decides what the phone sends: the vehicle energy
+    // forecast (navigation message 0x8008) only to 5.1 and later, route info (0x8009) perhaps to 7.0 and
+    // later. A request at those versions also changes the session's audio and video (no acknowledgement
+    // of each audio frame from 5.0, media options from 5.1 and 6.0, which the library logs and drops).
+    // With persist.eg.gal_version=M.m, or debug.eg.gal_version=M.m (cleared at a restart; set, it
+    // comes first), each session that starts asks for M.m: GalReceiver.start writes it to
+    // GAL_VERSION_FILE just before the link starts, and the library's version request reads the file
+    // and empties it, so it holds for that session. The library logs 0x8008 and 0x8009 as lines M and
+    // J, as it does the step (S) and position (P) blocks.
+    public static final String GAL_VERSION_PROP = "debug.eg.gal_version";
+    public static final String GAL_VERSION_PERSIST_PROP = "persist.eg.gal_version";
+    private static File sGalVersionFile = new File("/data/data/" + PKG + "/files/evergreen/gal-version");
+
+    /** The version debug.eg.gal_version asks for, {major, minor}: M.m from 1.6 to 99.99; null for anything else. */
+    public static int[] galVersion(String v) {
+        if (v == null) return null;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("([0-9]{1,2})\\.([0-9]{1,2})").matcher(v.trim());
+        if (!m.matches()) return null;
+        int major = Integer.parseInt(m.group(1)), minor = Integer.parseInt(m.group(2));
+        if (major < 1 || (major == 1 && minor < 6)) return null;
+        return new int[]{major, minor};
+    }
+
+    /** The version a session asks for: debug.eg.gal_version when set, else persist.eg.gal_version. */
+    static int[] galVersionSetting() {
+        String d = prop(GAL_VERSION_PROP);
+        if (d != null && d.trim().length() > 0) return galVersion(d);
+        return galVersion(prop(GAL_VERSION_PERSIST_PROP));
+    }
+
+    /**
+     * GalReceiver.start, before the link starts: the version for this session written to
+     * GAL_VERSION_FILE (major, minor), or the file removed (the library's own 1.6). Logged as
+     * gal-version, whatever the switch says.
+     */
+    public static void galVersionForSession() {
+        int[] v = null;
+        String state;
+        try {
+            v = galVersionSetting();
+            File f = sGalVersionFile;
+            if (v == null) {
+                state = !f.exists() || f.delete() ? "1.6" : "1.6 (gal-version not removed)";
+            } else {
+                File dir = f.getParentFile();
+                if (dir != null) dir.mkdirs();
+                FileOutputStream out = new FileOutputStream(f);
+                try {
+                    out.write(new byte[]{(byte) v[0], (byte) v[1]});
+                } finally {
+                    out.close();
+                }
+                state = v[0] + "." + v[1];
+            }
+        } catch (Throwable t) {
+            state = "1.6 (" + t.getClass().getSimpleName() + ")";
+            try {
+                sGalVersionFile.delete();
+            } catch (Throwable t2) {}
+        }
+        try {
+            if (isEnabled()) enqueue(prefix("gal-version") + state + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void setGalVersionFileForTest(File f) {
+        sGalVersionFile = f;
+    }
+
+    /** The picture's CRC-32; a new one is queued for the logger thread to keep (at most TURN_IMAGES_MAX). */
+    private static String turnImage(byte[] img, int side, int event, int turnNumber, int turnAngle) {
+        java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+        crc.update(img, 0, img.length);
+        long v = crc.getValue();
+        String hex = String.format("%08x", v);
+        synchronized (sTurnImageCrcs) {
+            if (sTurnImageCount >= TURN_IMAGES_MAX || !sTurnImageCrcs.add(v)) return hex;
+            sTurnImageCount++;
+            boolean png = img.length >= 4 && (img[0] & 0xff) == 0x89 && img[1] == 'P' && img[2] == 'N' && img[3] == 'G';
+            String file = String.format("turnimg-%03d-e%d-s%d-n%d-a%d-%s.%s", sTurnImageCount, event, side,
+                    turnNumber, turnAngle, hex, png ? "png" : "bin");
+            sTurnImageQueue.offer(new Object[]{file, img.clone()});
+            return hex + "\t" + file;
+        }
+    }
+
+    /** On the logger thread: writes the queued pictures into the log folder. */
+    private static void writeTurnImages() {
+        Object[] item;
+        while ((item = sTurnImageQueue.poll()) != null) {
+            FileOutputStream out = null;
+            try {
+                out = new FileOutputStream(new File(logDir(), (String) item[0]));
+                out.write((byte[]) item[1]);
+            } catch (Throwable t) {
+            } finally {
+                if (out != null) try { out.close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    // --- Existing logging methods ---
+    public static void logRawTurn(String road, int side, int event, byte[] img, int turnNumber, int turnAngle) {
+        try {
+            if (!isEnabled()) return;
+            int imgLen = (img != null) ? img.length : 0;
+            String pic = imgLen > 0 ? "\t" + turnImage(img, side, event, turnNumber, turnAngle) : "";
+            enqueue(prefix("raw-turn") + name(road) + "\t" + side + "\t" + event + "\t" + imgLen + "\t" + turnNumber + "\t" + turnAngle + pic + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logRawDist(int meters, int seconds, int displayDistE3, int displayUnit) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("raw-dist") + meters + "\t" + seconds + "\t" + displayDistE3 + "\t" + displayUnit + "\n");
+        } catch (Throwable t) {}
+    }
+
+    private static volatile String sLastRawManeuver = "";
+
+    public static String getLastRawManeuverForTest() { return sLastRawManeuver; }
+
+    /**
+     * The maneuver as the phone sent it (the Car App Library's type, roundabout exit number and angle,
+     * -1 when absent) and the lane count, numbers only, on each change: drives with other navigation
+     * apps then show exactly what each sends and how it's drawn.
+     */
+    /** The phone's step, logged when it changes; slight=1 where its lanes light only slight arrows. */
+    static void logRawManeuver(int type, int exit, int angle, int lanes, boolean slightOnly) {
+        try {
+            String key = type + "\t" + exit + "\t" + angle + "\tlanes=" + lanes + (slightOnly ? "\tslight=1" : "");
+            if (key.equals(sLastRawManeuver)) return;
+            sLastRawManeuver = key;
+            if (isEnabled()) enqueue(prefix("raw-maneuver") + key + "\n");
+        } catch (Throwable t) {}
+    }
+
+    /**
+     * The lane probe's switch: the first bytes of a lane frame in hex (f1, the lane count, 0, a
+     * status byte per lane, and from byte 19 three piece codes per lane), 2 to 43 bytes; empty or
+     * unset is off. Not persist: a restart clears it.
+     */
+    public static final String LANE_PROBE_PROP = "debug.eg.lane_probe";
+    /** What GPM made of the switch, for the host to read back: the hex as taken, "off" for a value it refused, empty when unset. */
+    public static final String LANE_PROBE_SEEN_PROP = "debug.eg.lane_probe_seen";
+    private static volatile byte[] sLaneProbeFrame = null;
+    private static volatile String sLaneProbeValue = "";
+
+    /** The 81-byte lane frame for a probe value, or null (off): hex of 2 to 43 bytes, the first f1, at most 8 lanes. */
+    public static byte[] parseLaneProbe(String v) {
+        try {
+            if (v == null) return null;
+            v = v.trim().toLowerCase();
+            int n = v.length();
+            if (n < 4 || n > 86 || (n & 1) != 0) return null;
+            byte[] frame = new byte[81];
+            for (int i = 0; i < n / 2; i++) {
+                int hi = Character.digit(v.charAt(2 * i), 16), lo = Character.digit(v.charAt(2 * i + 1), 16);
+                if (hi < 0 || lo < 0) return null;
+                frame[i] = (byte) ((hi << 4) | lo);
+            }
+            if (frame[0] != (byte) 0xf1 || (frame[1] & 0xff) > 8) return null;
+            return frame;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * The lane probe, for filming what the cluster draws for each lane piece while parked: while
+     * guidance is active and debug.eg.lane_probe holds a frame, the lane box shows exactly that
+     * frame, whatever the phone and the car say about lanes. Called on the cluster handler each
+     * time the cluster probe reads its switch; a change is written back to LANE_PROBE_SEEN_PROP
+     * and the box is sent again at once. Unset or empty, nothing changes; held, like the cluster
+     * probe, while the car is known to be moving.
+     */
+    public static void laneProbe() {
+        try {
+            String v = TurnFormat.probesHeld() ? "" : prop(LANE_PROBE_PROP);
+            if (v == null) v = "";
+            if (v.equals(sLaneProbeValue)) return;
+            sLaneProbeValue = v;
+            byte[] frame = parseLaneProbe(v);
+            sLaneProbeFrame = frame;
+            sKeyIn = null;
+            if (isEnabled()) {
+                enqueue(prefix("lane-probe-set") + (v.length() > 86 ? v.substring(0, 86) : v) + "\t" + (frame != null ? "ok" : "off") + "\n");
+            }
+            setProp(LANE_PROBE_SEEN_PROP, frame != null ? bytesToHex(frame, 0, v.trim().length() / 2) : v.length() == 0 ? "" : "off");
+            // On the cluster handler after this call, so nothing is sent under the caller's lock
+            post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        NavigationCluster cluster = sLastCluster;
+                        if (cluster != null) refreshBox(cluster, sLastFallbackDist, sLastFallbackUnit, true);
+                    } catch (Throwable t) {}
+                }
+            });
+        } catch (Throwable t) {}
+    }
+
+    /**
+     * The name probe's switch changed (NameProbe): the value as read and as parsed (seen). The
+     * value is the operator's test text, so it is logged (escaped) whatever detailed_logs says.
+     */
+    static void logNameProbe(String value, String seen) {
+        try {
+            if (!isEnabled()) return;
+            String v = escape(value == null ? "" : value);
+            if (v.length() > 120) v = v.substring(0, 120);
+            enqueue(prefix("name-probe-set") + v + "\t" + seen + "\n");
+        } catch (Throwable t) {}
+    }
+
+    /** Guidance ended: the lane probe is off until its switch is read again. */
+    public static void stopLaneProbe() {
+        sLaneProbeValue = "";
+        sLaneProbeFrame = null;
+    }
+
+    /**
+     * The next charging stop as published for other apps changed: its text (numbers only), empty
+     * when there is none. The line's time says when a reader could first show it.
+     */
+    public static void logNextCharge(String value) {
+        try {
+            if (!isEnabled()) return;
+            String v = value == null ? "" : value;
+            if (v.length() > 91) v = v.substring(0, 91);
+            enqueue(prefix("chg-next") + v + "\n");
+        } catch (Throwable t) {}
+    }
+
+    /**
+     * The cluster probe's switch changed: its value (numbers only, so no names), and the code,
+     * angle, side streets and combined side street it gives (code -1: off; -1: not given).
+     */
+    public static void logProbe(String value, int code, int angle, int side, int combi) {
+        try {
+            if (!isEnabled()) return;
+            String v = value == null ? "" : value;
+            if (v.length() > 24) v = v.substring(0, 24);
+            enqueue(prefix("cluster-probe-set") + v + "\t" + code + "\t" + angle + "\t" + side + "\t" + combi + "\n");
+        } catch (Throwable t) {}
+    }
+
+    /** A turn frame sent with the probe's code: code, angle, side street, combined side street, distance and scale (the line's uptime matches it to a video). */
+    public static void logProbeFrame(int code, int angle, int side, int combi, float distance, int scale) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("cluster-probe") + code + "\t" + angle + "\t" + side + "\t" + combi + "\t" + distance + "\t" + scale + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logHeldFrame(String reason, int displayType, float direction, float distance, int scale) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("cluster-TBTInfo-held") + reason + "\t" + displayType + "\t" + direction + "\t" + distance + "\t" + scale + "\n");
+        } catch (Throwable t) {}
+    }
+
+    /** The app's kind as TurnFormat decided it for the guidance (steps, exact or unknown), when it changes. */
+    public static void logAppKind(String kind, int stepReadings, int exactReadings) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("app-kind") + kind + "\tsteps=" + stepReadings + "\texact=" + exactReadings + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logClusterTrap(int bar, String how) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("cluster-trap") + bar + "\t" + how + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logSkippedEmptyFrame() {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("cluster-TBTInfo-skipped") + "empty frame before any turn\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logRawStatus(int status) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("raw-status") + status + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logStatus(int status) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("status") + status + "\n");
+        } catch (Throwable t) {}
+    }
+
+    private static volatile int sLastTurnEvent = -1;
+    private static volatile int sLastTurnSide = -1;
+    private static volatile int sLastTurnAngle = -1;
+    private static volatile int sLastTurnNumber = -1;
+
+    public static void logTurn(int event, int side, int angle, int number) {
+        try {
+            if (!isEnabled()) return;
+            if (event == sLastTurnEvent && side == sLastTurnSide && angle == sLastTurnAngle && number == sLastTurnNumber) {
+                return;
+            }
+            sLastTurnEvent = event;
+            sLastTurnSide = side;
+            sLastTurnAngle = angle;
+            sLastTurnNumber = number;
+            enqueue(prefix("turn") + event + "\t" + side + "\t" + angle + "\t" + number + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logDist(int meters, int display, int unit) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("dist") + meters + "\t" + display + "\t" + unit + "\n");
         } catch (Throwable t) {}
     }
 
@@ -1979,32 +2813,54 @@ public class LaneLogger {
                 String kind = intent.getStringExtra("kind");
                 long up = intent.getLongExtra("up", 0);
                 long now = SystemClock.uptimeMillis();
+                long age = (up > 0) ? (now - up) : 0;
                 if ("frame".equals(kind)) {
                     byte[] frame = intent.getByteArrayExtra("frame");
                     if (frame != null && frame.length >= 2) {
                         onCarFrame(frame, now);
+                        if (isEnabled()) {
+                            String fHex = bytesToHex(frame, 0, Math.min(frame.length, 43));
+                            enqueue(prefix("car-lanes-rx") + "kind=frame\thex=" + fHex + "\tage=" + age + "\n");
+                        }
                         maybeRefreshCarAllLanes();
                     }
                 } else if ("trap".equals(kind)) {
                     int[] trap = intent.getIntArrayExtra("trap");
                     if (trap != null) {
+                        if (isEnabled()) {
+                            StringBuilder sb = new StringBuilder();
+                            for (int i = 0; i < trap.length; i++) {
+                                if (i > 0) sb.append(',');
+                                sb.append(trap[i]);
+                            }
+                            enqueue(prefix("car-trap-rx") + "[" + sb + "]\tage=" + age + "\n");
+                        }
                         TurnFormat.onCarTrap(trap, up);
                     }
                 } else if ("dist".equals(kind)) {
                     int[] dist = intent.getIntArrayExtra("dist");
                     if (dist != null && dist.length >= 3) {
                         onCarDist(dist, now);
+                        if (isEnabled()) {
+                            enqueue(prefix("car-lanes-rx") + "kind=dist\tmeters=" + Math.round(sLatestCarDistMeters) + "\traw=[" + dist[0] + "," + dist[1] + "," + dist[2] + "]\tage=" + age + "\n");
+                        }
                         maybeRefreshCarAllLanes();
                     }
                 } else if ("tunnel".equals(kind)) {
                     int[] tunnel = intent.getIntArrayExtra("tunnel");
                     if (tunnel != null && tunnel.length >= 1) {
                         onTunnelState(tunnel[0] == 1, now);
+                        if (isEnabled()) {
+                            enqueue(prefix("car-tunnel-rx") + tunnel[0] + "\tage=" + age + "\n");
+                        }
                     }
                 } else if ("adas".equals(kind)) {
                     int[] adas = intent.getIntArrayExtra("adas");
                     if (adas != null && adas.length >= 7) {
                         TurnFormat.onAdasPacket(adas, now);
+                        if (isEnabled()) {
+                            enqueue(prefix("car-adas-rx") + "odo=" + adas[0] + "\treset=" + adas[5] + "\tstubs=" + adas[6] + "\tage=" + age + "\n");
+                        }
                     }
                 }
             } catch (Throwable t) {
@@ -2041,11 +2897,123 @@ public class LaneLogger {
             sLatestCarDistMeters = -1f;
             sCarAllActive = false;
             resetBoxState();
+            sLastDecisionKey = "";
             sLastStepLanes = null;
         }
     }
 
-    /** GPM's own HUD distance as it sends it: sendHudDistIfChanged then sends only a different one. */
+    public static void logMediaResume(String decision) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("media-resume") + decision + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logAaSession(String line) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("aa-session") + line + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logVideoSinkInit(int maxUnacked) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("video-sink") + "maxUnackedFrames=" + maxUnacked + "\n");
+        } catch (Throwable t) {}
+    }
+
+    /** AaHevc's lines: its test, the codec type offered, the phone's choice. */
+    static void logAaHevc(String what) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("aa-hevc") + what + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logLanes(String p1, byte[] frame) {
+        try {
+            if (!isEnabled()) return;
+            String fHex = (frame != null) ? bytesToHex(frame, 0, Math.min(43, frame.length)) : "";
+            boolean allZero = true;
+            if (frame != null && frame.length > 43) {
+                for (int i = 43; i < frame.length; i++) {
+                    if (frame[i] != 0) {
+                        allZero = false;
+                        break;
+                    }
+                }
+            }
+            String p1Str = (p1 != null) ? p1 : "";
+            enqueue(prefix("lanes") + p1Str + "\t" + fHex + "\t" + (allZero ? "y" : "n") + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logRejectedLanes(String p1) {
+        try {
+            if (!isEnabled()) return;
+            String p1Str = (p1 != null) ? p1 : "";
+            enqueue(prefix("lanes-rejected") + p1Str + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logAhead(int index, String road, int side, int event, int turnNumber) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("ahead") + index + "\t" + name(road) + "\t" + side + "\t" + event + "\t" + turnNumber + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logAheadDist(int index, int meters, int displayDistE3, int displayUnit) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("ahead-dist") + index + "\t" + meters + "\t" + displayDistE3 + "\t" + displayUnit + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logAheadEnd(int index) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("ahead-end") + index + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logTrip(int meters, int seconds, int displayUnit) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("trip") + meters + "\t" + seconds + "\t" + displayUnit + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logClusterTbtInfo(int displayType, int sideStreet, float direction, float distance, int distanceErr, int combiSideStreet, int scale, int barGraphLevel, int barGraphLevelErr) {
+        logClusterTbtInfo(displayType, sideStreet, direction, distance, distanceErr, combiSideStreet, scale, barGraphLevel, barGraphLevelErr, 0);
+    }
+
+    public static void logClusterTbtInfo(int displayType, int sideStreet, float direction, float distance, int distanceErr, int combiSideStreet, int scale, int barGraphLevel, int barGraphLevelErr, int smooth) {
+        logClusterTbtInfo(displayType, sideStreet, direction, distance, distanceErr, combiSideStreet, scale, barGraphLevel, barGraphLevelErr, smooth, null);
+    }
+
+    /**
+     * A turn frame sent; on a code-13 frame of the car-style format, where its side roads (SIDE)
+     * came from as a last field side=<lanes, map, fixed or none> (sideFrom; null: no field).
+     */
+    public static void logClusterTbtInfo(int displayType, int sideStreet, float direction, float distance, int distanceErr, int combiSideStreet, int scale, int barGraphLevel, int barGraphLevelErr, int smooth, String sideFrom) {
+        try {
+            if (!isEnabled()) return;
+            String suffix = (smooth == 1) ? "\tsmooth=1" : "";
+            if (sideFrom != null) suffix += "\tside=" + sideFrom;
+            enqueue(prefix("cluster-TBTInfo") + displayType + "\t" + sideStreet + "\t" + direction + "\t" + distance + "\t" + distanceErr + "\t" + combiSideStreet + "\t" + scale + "\t" + barGraphLevel + "\t" + barGraphLevelErr + suffix + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logClusterTbtSubInfo(float distance, int displayType, int sideStreet, int direction, int distanceErr, int combiSideStreet, int scale, float subDistance, int subDisplayType, int subDirection) {
+        try {
+            countSend(SEND_GPM_SUB);
+            if (!isEnabled()) return;
+            enqueue(prefix("cluster-TBTSubInfo") + distance + "\t" + displayType + "\t" + sideStreet + "\t" + direction + "\t" + distanceErr + "\t" + combiSideStreet + "\t" + scale + "\t" + subDistance + "\t" + subDisplayType + "\t" + subDirection + "\n");
+        } catch (Throwable t) {}
+    }
+
     public static void logClusterTbtSubInfo2C(int d1, int t1, int u1, int d2, int t2, int u2, int d3, int t3, int u3) {
         try {
             synchronized (HUD_LOCK) {
@@ -2053,6 +3021,110 @@ public class LaneLogger {
                 sLastHudTenths = t1;
                 sLastHudInt = u1;
             }
+            if (!isEnabled()) return;
+            enqueue(prefix("cluster-TBTSubInfo2C") + d1 + "\t" + t1 + "\t" + u1 + "\t" + d2 + "\t" + t2 + "\t" + u2 + "\t" + d3 + "\t" + t3 + "\t" + u3 + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logClusterLaneInfo(byte[] frame) {
+        try {
+            countSend(SEND_GPM_LANES);
+            if (!isEnabled()) return;
+            String fHex = (frame != null) ? bytesToHex(frame, 0, Math.min(43, frame.length)) : "";
+            enqueue(prefix("cluster-LaneInfo") + fHex + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logClusterCrossroadName(Object obj) {
+        try {
+            countSend(SEND_GPM_CROSSROAD);
+            if (!isEnabled() || obj == null) return;
+            String name = "";
+            try {
+                Field f = obj.getClass().getDeclaredField("name");
+                f.setAccessible(true);
+                Object val = f.get(obj);
+                if (val != null) name = val.toString();
+            } catch (Throwable t) {
+                name = obj.toString();
+            }
+            enqueue(prefix("cluster-CrossroadName") + name(name) + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logClusterDestName(Object obj) {
+        try {
+            if (!isEnabled() || obj == null) return;
+            String name = "";
+            try {
+                Field f = obj.getClass().getDeclaredField("name");
+                f.setAccessible(true);
+                Object val = f.get(obj);
+                if (val != null) name = val.toString();
+            } catch (Throwable t) {
+                name = obj.toString();
+            }
+            enqueue(prefix("cluster-DestName") + name(name) + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logClusterTurnList(Object obj) {
+        try {
+            countSend(SEND_GPM_TURNLIST);
+            if (!isEnabled() || obj == null) return;
+            int count = 0;
+            try {
+                Field f = obj.getClass().getDeclaredField("mTurnPointCount");
+                f.setAccessible(true);
+                count = f.getInt(obj);
+            } catch (Throwable t) {}
+            enqueue(prefix("cluster-TurnList") + count + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logClusterTurnListNew(byte[] data) {
+        try {
+            countSend(SEND_GPM_TURNLIST);
+            if (!isEnabled()) return;
+            // The turn list may carry street names: hex with detailed logs, else only its length.
+            String hex = (data == null) ? ""
+                    : isDetailed() ? bytesToHex(data, 0, Math.min(64, data.length)) : "<" + data.length + " bytes>";
+            enqueue(prefix("cluster-TurnListNew") + hex + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logResponseNaviAliveStatus(boolean alive) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("gpm-alive-status") + alive + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logUpdateOperationStatus(boolean status) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("gpm-operation-status") + status + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logDimChanged(int dim) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("gpm-dim") + dim + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logIlluminateStatusChanged(boolean on, int dim) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("gpm-illuminate") + on + "\tdim=" + dim + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logSetNightMode(int dim, boolean isNight) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("gpm-night-mode") + dim + "\tnight=" + isNight + "\n");
         } catch (Throwable t) {}
     }
 
@@ -2088,6 +3160,7 @@ public class LaneLogger {
     private static int sNightRaw = -1;
     private static long sNightRawSince = 0;
     private static boolean sNightWithheld = false;
+    private static String sNightReason = null;
     private static boolean sTunnelIn = false;
     private static long sTunnelEnterMs = Long.MIN_VALUE / 4, sTunnelSeenMs = Long.MIN_VALUE / 4,
             sTunnelExitMs = Long.MIN_VALUE / 4;
@@ -2115,6 +3188,9 @@ public class LaneLogger {
     private static volatile int[] sThemeForTest = null;
     /** For tests: a session up or not; null for MediaResume's. */
     private static volatile Boolean sInSessionForTest = null;
+    /** What decided the night GPM last kept ("theme", "light" or "hand"), and that night. */
+    private static String sNightSource = null;
+    private static boolean sNightSourceNight = false;
 
     private static volatile boolean sNightHoldCache = false;
     private static volatile long sLastNightHoldCheckTime = Long.MIN_VALUE / 4;
@@ -2153,6 +3229,9 @@ public class LaneLogger {
             sNightOwnerOk = true;
         } catch (Throwable t) {
             sNightOwnerOk = false;
+        }
+        if (!sNightOwnerOk && isEnabled()) {
+            enqueue(prefix("gpm-night-hold") + "unavailable\t" + c.getName() + "\n");
         }
         return sNightOwnerOk;
     }
@@ -2259,11 +3338,13 @@ public class LaneLogger {
     public static boolean nightFor(Object owner, int dim, boolean rawNight) {
         try {
             boolean out;
+            String line = null, sourceLine = null;
             boolean receiver = false;
             synchronized (NIGHT_LOCK) {
                 long now = now();
                 int before = sNight;
                 boolean wasWithheld = sNightWithheld;
+                String reasonBefore = sNightReason;
                 boolean sameOwner = owner == sNightOwner;
                 sNightOwner = owner;
                 sNightDim = dim;
@@ -2271,29 +3352,47 @@ public class LaneLogger {
                 boolean auto = dim == 0 || dim == 3;
                 boolean hold = isNightHoldEnabled();
                 int theme = auto && hold ? themeNight() : -1;
+                String source = theme >= 0 ? "theme" : auto ? "light" : "hand";
                 if (hold && nightOwnerOkLocked(owner)) receiver = !sThemeReceiverOn;
                 if (theme >= 0) {
                     // The car's theme: at once, whatever the light sensor says
                     out = theme == 1;
                     sNightWithheld = false;
+                    sNightReason = null;
                 // Withheld only from a day this same owner reported; a first value passes as it is
                 } else if (!rawNight || !auto || !sameOwner || before != 0 || !hold
                         || !nightOwnerOkLocked(owner)) {
                     out = rawNight;
                     sNightWithheld = false;
+                    sNightReason = null;
                 } else {
                     if (!wasWithheld) sNightRawSince = now;
                     String reason = nightHoldReasonLocked(now);
                     sNightWithheld = reason != null;
+                    sNightReason = reason;
                     out = reason == null;
                 }
                 // The phone and the lane colours alike
                 sNight = out ? 1 : 0;
                 if (sNightWithheld) {
                     postNightTickLocked();
+                    if (!wasWithheld || !sNightReason.equals(reasonBefore)) {
+                        line = sNightReason + "\traw=night\treported=day";
+                    }
+                } else if (wasWithheld) {
+                    line = (rawNight ? "released" : "over") + "\traw=" + (rawNight ? "night" : "day")
+                            + "\treported=" + (out ? "night" : "day") + "\tafter=" + (now - sNightRawSince);
+                }
+                if (!source.equals(sNightSource) || out != sNightSourceNight) {
+                    sourceLine = source + "\treported=" + (out ? "night" : "day")
+                            + "\tlight=" + (rawNight ? "night" : "day") + "\tdim=" + dim;
+                    sNightSource = source;
+                    sNightSourceNight = out;
                 }
             }
             if (receiver) themeReceiver();
+            if (sourceLine != null && isEnabled()) enqueue(prefix("gpm-night-source") + sourceLine + "\n");
+            if (line != null && isEnabled()) enqueue(prefix("gpm-night-hold") + line + "\n");
             return out;
         } catch (Throwable t) {
             sNight = rawNight ? 1 : 0;
@@ -2358,18 +3457,27 @@ public class LaneLogger {
     /** For tests: everything about the held night as at start. */
     public static void resetNightForTest() {
         synchronized (NIGHT_LOCK) {
-            sNight = -1; sNightRaw = -1; sNightRawSince = 0; sNightWithheld = false;
+            sNight = -1; sNightRaw = -1; sNightRawSince = 0; sNightWithheld = false; sNightReason = null;
             sTunnelIn = false;
             sTunnelEnterMs = sTunnelSeenMs = sTunnelExitMs = Long.MIN_VALUE / 4;
             sNightOwner = null; sNightOwnerClass = null; sNightOwnerOk = false; sNightTickPosted = false;
             sLastNightHoldCheckTime = Long.MIN_VALUE / 4;
-            sThemeForTest = null;
+            sThemeForTest = null; sNightSource = null; sNightSourceNight = false;
             sInSessionForTest = null;
         }
     }
 
     /** For tests: the night daylight() follows (1 night, 0 day, -1 not set). */
     public static int nightForTest() { return sNight; }
+
+    public static void logReportNightModeData(boolean nightMode, Object override) {
+        try {
+            if (!isEnabled()) return;
+            boolean hasOverride = (override != null);
+            String ovVal = hasOverride ? override.toString() : "null";
+            enqueue(prefix("gpm-sensor-night") + nightMode + "\thasOverride=" + hasOverride + "\toverride=" + ovVal + "\n");
+        } catch (Throwable t) {}
+    }
 
     /** The density GPM offers the phone, scaled by persist.eg.aa_dpi (100-320; 240, the car's own, is no override). */
     public static int overrideDensity(int width, int height, int density) {
@@ -2380,6 +3488,7 @@ public class LaneLogger {
                 if (d == 240) return density;
                 if (d >= 100 && d <= 320) {
                     int newDensity = Math.round(((float) density * (float) d) / 240.0f);
+                    enqueue(prefix("aa-density") + width + "x" + height + "\told=" + density + "\tnew=" + newDensity + "\tD=" + d + "\n");
                     return newDensity;
                 }
             }
