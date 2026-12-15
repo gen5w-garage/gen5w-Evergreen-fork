@@ -14,7 +14,9 @@ import com.google.android.projection.service.GalConnectionSession;
  * from. Each session decides once, at its first media status, and that uses up the drop, so a
  * drop gets at most one press. A session that ends before any media status leaves the drop as
  * it was. A head unit that slept between the drop and the next session (the car was turned off)
- * makes it a fresh start. persist.eg.aa_resume: on when 1.
+ * makes it a fresh start. persist.eg.aa_resume: on when 1. Each decision is one line in
+ * the log, and so is the phone reporting playing after a press. Each session's start (with the
+ * time since the previous one ended) and end is a line too.
  */
 public final class MediaResume {
     static final long WINDOW_MS = 120 * 1000;
@@ -22,7 +24,7 @@ public final class MediaResume {
     static final int PLAYING = 2;
     /** Sleep longer than this between a drop and the next session means the car was turned off. */
     static final long SLEEP_MS = 2000;
-    /** A playing status this soon after a press is the press working. */
+    /** A playing status this soon after a press is logged as the press working. */
     static final long RESUMED_MS = 15 * 1000;
     private static final long NONE = Long.MIN_VALUE;
 
@@ -38,12 +40,14 @@ public final class MediaResume {
     private static int sDropState = -1;
     private static long sDropAsleep = 0;
     private static long sEndAt = NONE;
+    private static long sEndAsleep = 0;
 
     private static Handler sMain = null;
     private static volatile Long sMockNow = null;
     private static volatile long sMockAsleep = 0;
     private static volatile String sLastLine = null;
     private static volatile int sLines = 0;
+    private static volatile String sLastSessionLine = null;
 
     private MediaResume() {}
 
@@ -72,6 +76,7 @@ public final class MediaResume {
 
     public static void onSessionStart(Object session) {
         try {
+            String line;
             synchronized (MediaResume.class) {
                 if (session == null || session == sSession) return;
                 sSession = session;
@@ -81,7 +86,12 @@ public final class MediaResume {
                 sState = -1;
                 sStateAsleep = sSessionAsleep;
                 sPressedAt = NONE;
+                boolean ended = sEndAt != NONE;
+                line = "start\tgap=" + (ended ? sSessionStart - sEndAt : -1)
+                        + "\tslept=" + (ended ? sSessionAsleep - sEndAsleep : -1);
             }
+            AaState.started(now());
+            logSession(line);
         } catch (Throwable t) {
             // Never throw into the receiver
         }
@@ -89,16 +99,23 @@ public final class MediaResume {
 
     public static void onSessionEnd(Object session) {
         try {
+            String line;
+            long length;
             synchronized (MediaResume.class) {
                 if (session == null || session != sSession) return;
                 sEndAt = now();
+                sEndAsleep = asleep();
                 if (sDecided) {
                     sDropAt = sEndAt;
                     sDropState = sState;
                     sDropAsleep = sStateAsleep;
                 }
                 sSession = null;
+                length = sEndAt - sSessionStart;
+                line = "end\tlength=" + length + "\tstate=" + sState;
             }
+            AaState.ended(now(), length);
+            logSession(line);
         } catch (Throwable t) {
             // Never throw into the receiver
         }
@@ -173,6 +190,12 @@ public final class MediaResume {
     private static synchronized void log(String line) {
         sLastLine = line;
         sLines++;
+        LaneLogger.logMediaResume(line);
+    }
+
+    private static void logSession(String line) {
+        sLastSessionLine = line;
+        LaneLogger.logAaSession(line);
     }
 
     // Testing hooks
@@ -197,9 +220,11 @@ public final class MediaResume {
         sDropState = -1;
         sDropAsleep = 0;
         sEndAt = NONE;
+        sEndAsleep = 0;
         sMockAsleep = 0;
         sLastLine = null;
         sLines = 0;
+        sLastSessionLine = null;
     }
 
     public static String lastLineForTest() {
@@ -208,5 +233,9 @@ public final class MediaResume {
 
     public static int linesForTest() {
         return sLines;
+    }
+
+    public static String lastSessionLineForTest() {
+        return sLastSessionLine;
     }
 }

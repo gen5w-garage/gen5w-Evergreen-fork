@@ -23,3 +23,25 @@ tools/build-package.sh
 ```
 
 Everything comes from this repository. To add a car or change an app, see `patches/README.md`.
+
+## Android Auto switches (260903 turn-by-turn builds)
+
+GPM and the navigation app read system properties `persist.eg.<name>`, each on only at `1`
+(read again within seconds, except `aa_hevc`, read as GPM starts). An empty marker file next to
+`NEMESIS.data` on the install drive turns one on; installing again without it, or an uninstall,
+turns off what the marker turned on. A switch set another way (`setprop`, as root) is left alone.
+
+| Marker | Switch | What |
+|---|---|---|
+| `EVERGREEN-AR-HUD` | `ar_hud` | The car's own 3D turn view as you near a turn: its distance steps and bar counted down, from where the car's navigation would show the turn (0.3 mi on streets, 1.1 mi on freeways); the car's own exit, fork and keep cards before it, and the junction's side roads from the car's driver-assist map. |
+| `EVERGREEN-AA-LANES` | `aa_lanes` | The phone's lanes in the cluster's lane box, as the car's navigation shows its own, with their distance. |
+| `EVERGREEN-CAR-LANES` | `car_lanes` | The car navigation's lanes in the lane box: the turn's junction, and each junction on the way with its own distance. |
+| `EVERGREEN-NIGHT-HOLD` | `night_hold` | Day and night colours kept through tunnels and shade. |
+| `EVERGREEN-AA-RESUME` | `aa_resume` | Music back after a dropped session. |
+| `EVERGREEN-AA-LINK` | `aa_link` | The connection timing for wireless sessions: an 8 s ping timeout, a 1 s wait before reconnecting after a connection error, up to 6 video frames waiting. |
+| `EVERGREEN-TBT-LOG` | `tbt_log` | The turn-by-turn and lane log, in each app's own `files/evergreen/` folder. |
+
+Without a marker, set by hand: `side_roads` (where the 3D view's other roads come from: `map`, also
+while unset; `lanes`; `both`; `off`), `aa_dpi` (Android Auto's screen density, 100-320),
+`detailed_logs` (names in the logs) and `aa_hevc` (H.265 video offered to the phone, once a test at
+GPM's start finds a library and a decoder that take it; otherwise H.264 as before).

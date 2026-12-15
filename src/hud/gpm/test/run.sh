@@ -1,12 +1,14 @@
 #!/bin/sh
 # Host tests for TurnFormat (roundabout icons by angle and their memory, the
 # no-spinner fallback, the AR HUD format and forks, and smooth distance),
-# LaneLogger (switches, the density override),
+# LaneLogger (switches, the density override, the log and its names),
 # MediaResume (when a press of MEDIA_PLAY follows a dropped session),
-# TbtReplayTest (virtual-time countdown and lane-box replay),
+# TbtReplayTest (virtual-time countdown and lane-box replay), AaState,
 # ConnectivityKey (when the custom key's pop-over is closed), AaLink (the
-# connection timing: GPM's own values unless persist.eg.aa_link is 1), NameProbe
-# (the names GPM sends; NameLines, at most
+# connection timing: GPM's own values unless persist.eg.aa_link is 1), AaHevc (H.265
+# offered only with persist.eg.aa_hevc 1 at GPM's start, the H.265 library and a passed decoder
+# test; why not, otherwise), NameProbe
+# (the parked name probe's values and the names it takes over; NameLines, at most
 # two lines in every name), and DriveReplayTest
 # (recorded drives in test/fixtures replayed through TurnFormat and LaneLogger:
 # the turn display, its lanes and the lane box), ClusterBudgetTest (the sends to
@@ -35,21 +37,26 @@ javac -nowarn -d "$OUT" -cp "$AJAR" \
     src/com/google/android/projection/sink/navigation/TurnFormat.java \
     src/com/google/android/projection/sink/navigation/LaneLogger.java \
     src/com/google/android/projection/sink/navigation/MediaResume.java \
+    src/com/google/android/projection/sink/navigation/AaState.java \
     src/com/google/android/projection/sink/navigation/ConnectivityKey.java \
     src/com/google/android/projection/sink/navigation/AaLink.java \
+    src/com/google/android/projection/sink/navigation/AaHevc.java \
     src/com/google/android/projection/sink/navigation/NameProbe.java \
     src/com/google/android/projection/sink/navigation/NameLines.java \
     test/TurnFormatTest.java test/LaneLoggerTest.java test/MediaResumeTest.java \
-    test/TbtReplayTest.java test/ConnectivityKeyTest.java test/AaLinkTest.java \
+    test/TbtReplayTest.java test/AaStateTest.java test/ConnectivityKeyTest.java test/AaLinkTest.java \
+    test/AaHevcTest.java \
     test/DriveReplayTest.java \
     test/ClusterBudgetTest.java test/SwitchesOffReplayTest.java test/PerfBudgetTest.java test/NameProbeTest.java
 java -cp "$OUT:$AJAR" TurnFormatTest
 java -cp "$OUT:$AJAR" LaneLoggerTest
 java -cp "$OUT:$AJAR" MediaResumeTest
+java -cp "$OUT:$AJAR" com.google.android.projection.sink.navigation.AaStateTest
 java -cp "$OUT:$AJAR" TbtReplayTest
 java -cp "$OUT:$AJAR" com.google.android.projection.sink.navigation.ConnectivityKeyTest
 java -cp "$OUT:$AJAR" com.google.android.projection.sink.navigation.NameProbeTest
 java -cp "$OUT:$AJAR" com.google.android.projection.sink.navigation.AaLinkTest
+java -cp "$OUT:$AJAR" com.google.android.projection.sink.navigation.AaHevcTest
 java -cp "$OUT:$AJAR" DriveReplayTest test/fixtures
 java -cp "$OUT:$AJAR" ClusterBudgetTest test/fixtures
 java -cp "$OUT:$AJAR" SwitchesOffReplayTest test/fixtures

@@ -21,14 +21,18 @@ public class NaviPerfTest {
         }
     }
 
-    /** 100,000 calls of the tap in batches of 1,000, the ring drained (not counted) before each: the bytes the taps allocated. */
-    static long taps(byte[] bytes) {
+    /** 100,000 calls of each tap in batches of 1,000, the ring drained (not counted) before each: the bytes the taps allocated. */
+    static long taps(byte[] bytes, int[] ints, double[] doubles, String[] strings) {
         long total = 0;
         for (int batch = 0; batch < 100; batch++) {
             LaneLogger.resetAdasForTest();
             long b0 = BEAN.getCurrentThreadAllocatedBytes();
             for (int i = 0; i < 1000; i++) {
-                LaneLogger.tapAdasUnited(0x33, null, null, null, bytes);
+                switch (i % 3) {
+                    case 0: LaneLogger.tapAdasUnited(0x33, null, null, null, bytes); break;
+                    case 1: LaneLogger.tapAdas20(0x17d5, ints, doubles, strings); break;
+                    default: LaneLogger.tapAdasParser(bytes, 0x6a); break;
+                }
             }
             total += BEAN.getCurrentThreadAllocatedBytes() - b0;
         }
@@ -39,18 +43,21 @@ public class NaviPerfTest {
         System.out.println("Running NaviPerfTest...");
         BEAN.setThreadAllocatedMemoryEnabled(true);
         byte[] bytes = new byte[100]; // longer than a slot: cut too
+        int[] ints = {1, 2, 3, 4, 5, 6, 7, 8};
+        double[] doubles = {1.0, 2.0};
+        String[] strings = {"x"};
         LaneLogger.drainAdasForTest(true); // the logger thread leaves the ring alone
-        LaneLogger.setAdasFwdForTest(true);
-        for (int i = 0; i < 5; i++) taps(bytes); // warm-up (class loading, the JIT)
-        long on = taps(bytes);
+        LaneLogger.setAdasForTest(true);
+        for (int i = 0; i < 5; i++) taps(bytes, ints, doubles, strings); // warm-up (class loading, the JIT)
+        long on = taps(bytes, ints, doubles, strings);
         long[] c = LaneLogger.adasCountsForTest();
         System.out.println("  switch on: " + on + " bytes over 100000 calls (the ring full and dropping in each batch: last batch " + c[1] + " seen, " + c[2] + " dropped)");
         assertTrue("switch on: the ring filled and then dropped", c[0] == 256 && c[2] == 1000 - 256);
         assertTrue("switch on: no allocation on the caller's thread (" + on + " bytes over 100000 calls)", on == 0);
-        LaneLogger.setAdasFwdForTest(false);
+        LaneLogger.setAdasForTest(false);
         LaneLogger.resetAdasForTest();
-        for (int i = 0; i < 5; i++) taps(bytes);
-        long off = taps(bytes);
+        for (int i = 0; i < 5; i++) taps(bytes, ints, doubles, strings);
+        long off = taps(bytes, ints, doubles, strings);
         System.out.println("  switch off: " + off + " bytes over 100000 calls");
         assertTrue("switch off: nothing kept", LaneLogger.adasCountsForTest()[1] == 0);
         assertTrue("switch off: no allocation (" + off + " bytes over 100000 calls)", off == 0);

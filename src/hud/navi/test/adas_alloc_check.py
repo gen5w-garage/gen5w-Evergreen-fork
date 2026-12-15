@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The driver-assist feed's tap runs on the navigation engine's callback threads: its path there
-(the tap method and adasPut) must allocate nothing and call only what can't. Reads
+(the three tap methods and adasPut) must allocate nothing and call only what can't. Reads
 `javap -c -p` of LaneLogger and fails on new, newarray, anewarray, multianewarray or
 invokedynamic in that path, or a call outside the list below.
 
@@ -9,12 +9,14 @@ invokedynamic in that path, or a call outside the list below.
 import re
 import sys
 
-PATH = ("tapAdasUnited", "adasPut")
+PATH = ("tapAdasUnited", "tapAdas20", "tapAdasParser", "adasPut", "adasTimed")
 ALLOWED_CALLS = {
     "com/mnsoft/navi/d/LaneLogger.adasPut",
     "java/lang/Math.min",
     "java/lang/System.arraycopy",
     "android/os/SystemClock.uptimeMillis",
+    "java/lang/System.nanoTime",
+    "com/mnsoft/navi/d/LaneLogger.adasTimed",
 }
 ALLOC = re.compile(r"\b(new|newarray|anewarray|multianewarray|invokedynamic)\b")
 CALL = re.compile(r"\binvoke\w+\s+#\d+\s+//\s+(?:Interface)?Method\s+([\w/$]+\.)?([\w$<>]+):")

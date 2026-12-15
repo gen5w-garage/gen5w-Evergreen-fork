@@ -10,5 +10,5 @@
 2_tbt file libautoreceiver_infobank.so common/libautoreceiver_infobank.tbt.lpd afbfd0e6532b8c846a07bf00b3842488
 2_tbt+ev code HKMC_GPM universal/HKMC_GPM.ev.fcd92857.lpd f145fcdf2c35f7de736fdb8d14933d3a
 2_tbt+ev app HKMC_GPM neev/HKMC_GPM.ev.lpd 514e68db4b9f98a2a7646355dc83b775
-2_tbt+ev file libautoreceiver_infobank.so common/libautoreceiver_infobank.ev.lpd ff8c82e6ee9660057b3b29b2b5af7a71
+2_tbt+ev file libautoreceiver_infobank.so common/libautoreceiver_infobank.ev.lpd d83e9f4426986e534f267cb604fd3edc
 2_tbt+ev file libiap2session.so common/libiap2session.ev.lpd b32703e6d702009da1cca02f4088ad58

@@ -1,12 +1,22 @@
 import android.os.SystemProperties;
 import com.mnsoft.navi.d.LaneLogger;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.file.Files;
+import java.nio.file.attribute.PosixFilePermissions;
 
 public class NaviLoggerTest {
+    private static File sTmp;
+
     private static void assertTrue(String msg, boolean cond) {
         if (!cond) {
             System.err.println("FAIL: " + msg);
             System.exit(1);
         }
+    }
+
+    private static String read(File f) throws Exception {
+        return f.exists() ? new String(Files.readAllBytes(f.toPath()), "UTF-8") : "";
     }
 
     private static void props(String... kv) {
@@ -17,17 +27,30 @@ public class NaviLoggerTest {
 
     public static void main(String[] args) throws Exception {
         System.out.println("Running NaviLoggerTest...");
+        sTmp = File.createTempFile("hudtest", "");
+        sTmp.delete();
+        sTmp.mkdirs();
+        File logs = new File(sTmp, "files/evergreen");
+        LaneLogger.setLogDirForTest(logs);
         try {
             testAllOff();
             testCompassAfterRoute();
             testSwitches();
             testTrapRepeatUnderDistTraffic();
             testTunnelToGpm();
-            testAdasForward();
+            testLogs(logs);
+            testAdasTap(logs);
+            testAdasForward(logs);
         } finally {
             props();
+            LaneLogger.setAdasForTest(false);
             LaneLogger.setAdasFwdForTest(false);
             LaneLogger.resetAdasForTest();
+            for (File f : logs.listFiles()) f.delete();
+            logs.delete();
+            new File(sTmp, "files").delete();
+            for (File f : sTmp.listFiles()) f.delete();
+            sTmp.delete();
         }
         System.out.println("PASS: NaviLoggerTest.");
     }
@@ -53,6 +76,7 @@ public class NaviLoggerTest {
         LaneLogger.logTunnelEnterState(1);
         LaneLogger.sendCarLanesFrame(new byte[] {0, 2, 1, 1});
         LaneLogger.sendCarLanesDist(new int[] {120, 0, 1});
+        LaneLogger.logDroppedLane(new byte[] {0, 2, 1, 1});
         route(false);
         LaneLogger.processCarLanesDistForTest(null, android.os.SystemClock.uptimeMillis() + 60000L);
         Thread.sleep(50);
@@ -155,6 +179,13 @@ public class NaviLoggerTest {
     }
 
     private static void testSwitches() throws Exception {
+        props("persist.eg.tbt_log", "1");
+        assertTrue("tbt_log=1: logging", LaneLogger.isEnabled());
+        props("persist.eg.tbt_log", "0");
+        assertTrue("tbt_log=0: not logging", !LaneLogger.isEnabled());
+        props();
+        assertTrue("nothing set: not logging", !LaneLogger.isEnabled());
+
         // The car's lane frames and distance go to GPM only with car_lanes=1
         int n = LaneLogger.carLanesOfferedForTest();
         props();
@@ -205,7 +236,7 @@ public class NaviLoggerTest {
 
     /**
      * The engine's tunnel state goes to GPM: each change once (not the first "not in a tunnel"),
-     * and "in a tunnel" again every 5 s while it lasts; only with night_hold.
+     * with or without the log, and "in a tunnel" again every 5 s while it lasts; only with night_hold.
      */
     private static void testTunnelToGpm() throws Exception {
         props("persist.eg.night_hold", "1");
@@ -236,10 +267,120 @@ public class NaviLoggerTest {
         System.out.println("PASS: the tunnel state goes to GPM on each change and every 5 s in one.");
     }
 
-    private static void testAdasForward() throws Exception {
+    /**
+     * The driver-assist map feed's tap: off until debug.eg.adas_log is 1; then each message is
+     * copied into the ring (the bytes, else the ints; doubles and strings only counted), the
+     * arguments untouched, at most ADAS_SLOT_BYTES of it, a full ring counted as dropped, nothing
+     * thrown; the logger thread writes it to its own file in hex, a type's repeat counted.
+     */
+    private static void testAdasTap(File logs) throws Exception {
+        File adas = new File(logs, "evergreen_adas_navi.log");
+        props();
+        LaneLogger.drainAdasForTest(true); // the logger thread leaves the ring to the test
+        LaneLogger.resetAdasForTest();
+        byte[] stub = {0x33, 0x01, 0x02, (byte) 0xff, 0x10, 0x00, 0x7f, (byte) 0x80};
+        byte[] stubCopy = stub.clone();
+        int[] ints = {0x17eb, 1, -2};
+        int[] intsCopy = ints.clone();
+        double[] doubles = {37.5, -122.25};
+        String[] strings = {"Main Street"};
+
+        // Off (nothing set): nothing kept
+        LaneLogger.tapAdasUnited(0x33, null, null, null, stub);
+        LaneLogger.tapAdasParser(stub, 0x6a);
+        assertTrue("off: nothing in the ring", LaneLogger.adasCountsForTest()[1] == 0);
+        props("debug.eg.adas_log", "0");
+        LaneLogger.isEnabled();
+        LaneLogger.tapAdasUnited(0x33, null, null, null, stub);
+        assertTrue("debug.eg.adas_log=0: nothing in the ring", LaneLogger.adasCountsForTest()[1] == 0);
+
+        // On: copied, the arguments untouched
+        props("debug.eg.adas_log", "1");
+        LaneLogger.isEnabled();
+        LaneLogger.tapAdasUnited(0x33, null, null, null, stub);
+        LaneLogger.tapAdasUnited(0x17eb, ints, null, null, null);
+        LaneLogger.tapAdas20(0x17d5, ints, doubles, strings);
+        LaneLogger.tapAdasParser(stub, 0x6a);
+        assertTrue("on: four messages in the ring", LaneLogger.adasCountsForTest()[0] == 4);
+        assertTrue("the bytes untouched", java.util.Arrays.equals(stub, stubCopy));
+        assertTrue("the ints untouched", java.util.Arrays.equals(ints, intsCopy));
+        assertTrue("the doubles and strings untouched", doubles[0] == 37.5 && doubles[1] == -122.25 && "Main Street".equals(strings[0]));
+        stub[0] = 0x00; // the caller reuses its buffer: the ring holds its own copy
+
+        // The cap before the copy: 100 bytes, 64 kept, the length 100
+        byte[] big = new byte[100];
+        for (int i = 0; i < big.length; i++) big[i] = (byte) i;
+        LaneLogger.tapAdasUnited(0x34, null, null, null, big);
+        assertTrue("a long message cut at the slot's size", LaneLogger.adasCountsForTest()[3] == 1);
+
+        // Nothing thrown: null and empty arguments
+        LaneLogger.tapAdasUnited(0x35, null, null, null, null);
+        LaneLogger.tapAdasParser(new byte[0], 0x6b);
+        LaneLogger.tapAdas20(0x17d4, null, null, null);
+        assertTrue("null and empty arguments: kept as such", LaneLogger.adasCountsForTest()[0] == 8);
+
+        // Repeats: the same message of a type again is counted, not written; a different one is
+        LaneLogger.tapAdasParser(new byte[]{1, 2, 3}, 0x6c);
+        LaneLogger.tapAdasParser(new byte[]{1, 2, 3}, 0x6c);
+        LaneLogger.tapAdasParser(new byte[]{1, 2, 3}, 0x6c);
+        LaneLogger.tapAdasParser(new byte[]{1, 2, 4}, 0x6c);
+        LaneLogger.drainAdasForTest(true);
+        assertTrue("drained: the ring empty", LaneLogger.adasCountsForTest()[0] == 0);
+        String text = read(adas);
+        assertTrue("its own file, with the header", text.contains("\theader\tEvergreenNaviLogger"));
+        assertTrue("bytes in hex, from the copy made at the call", text.contains("\tadas-rx\t1\t51\t8\tb\t330102ff10007f80\n"));
+        assertTrue("ints as 4 bytes each", text.contains("\tadas-rx\t1\t6123\t12\ti\t000017eb00000001fffffffe\n"));
+        assertTrue("doubles and strings only counted", text.contains("\tadas-rx\t2\t6101\t12\ti\t000017eb00000001fffffffe\t<2 values>\t<1 strings>\n")
+                && !text.contains("37.5") && !text.contains("Main"));
+        assertTrue("the parser's bytes", text.contains("\tadas-rx\t3\t106\t8\tb\t330102ff10007f80\n"));
+        StringBuilder first64 = new StringBuilder();
+        for (int i = 0; i < 64; i++) first64.append(String.format("%02x", i));
+        assertTrue("cut: its length 100, its first 64 bytes", text.contains("\tadas-rx\t1\t52\t100\tb\t" + first64 + "\n"));
+        assertTrue("null: length 0", text.contains("\tadas-rx\t1\t53\t0\tb\t\n") && text.contains("\tadas-rx\t3\t107\t0\tb\t\n"));
+        assertTrue("a repeat counted, not written", text.split("\tadas-rx\t3\t108\t3\tb\t010203").length == 2
+                && text.contains("\tadas-rx\t3\t108\t3\tb\t010204\tprev-repeats=2\n"));
+        assertTrue("a stat line", text.contains("\tadas-stat\tseen=12\tlogged=10\trepeats=2\tdropped=0\tcut=1\tring-max=12\tput-ns="));
+        java.util.regex.Matcher pm = java.util.regex.Pattern.compile("\tput-ns=(\\d+)\tput-ns-max=(\\d+)\n").matcher(text);
+        assertTrue("the stat line: adasPut's time on its callers' threads, in all and the longest",
+                pm.find() && Long.parseLong(pm.group(1)) > 0 && Long.parseLong(pm.group(2)) > 0
+                && Long.parseLong(pm.group(2)) <= Long.parseLong(pm.group(1)));
+
+        // A full ring: the rest dropped and counted, nothing thrown
+        LaneLogger.resetAdasForTest();
+        for (int i = 0; i < 300; i++) LaneLogger.tapAdasParser(new byte[]{(byte) i}, 0x6d);
+        long[] c = LaneLogger.adasCountsForTest();
+        assertTrue("a full ring: 256 kept, 44 dropped", c[0] == 256 && c[1] == 300 && c[2] == 44);
+        LaneLogger.drainAdasForTest(true);
+        assertTrue("drained after a full ring", LaneLogger.adasCountsForTest()[0] == 0);
+
+        // Off by the logger thread's own pass: the switch read again and the file closed, no hook needed
+        LaneLogger.tapAdasParser(new byte[]{9}, 0x6e);
+        LaneLogger.drainAdasForTest(true);
+        boolean[] st = LaneLogger.adasStateForTest();
+        assertTrue("on: the file open", st[0] && st[1]);
+        SystemProperties.setForTest("debug.eg.adas_log", "0");
+        LaneLogger.resetSwitchCachesForTest(); // as if 2 s had passed
+        LaneLogger.adasTickForTest();
+        st = LaneLogger.adasStateForTest();
+        assertTrue("debug.eg.adas_log=0, the logger thread's pass alone: off, the file closed", !st[0] && !st[1]);
+        LaneLogger.tapAdasParser(new byte[]{9}, 0x6e);
+        assertTrue("... and nothing more kept", LaneLogger.adasCountsForTest()[0] == 0);
+
+        // Off again: nothing more kept
+        props("debug.eg.adas_log", "");
+        LaneLogger.resetSwitchCachesForTest();
+        LaneLogger.setAdasForTest(false);
+        LaneLogger.resetAdasForTest();
+        LaneLogger.tapAdasParser(stub, 0x6a);
+        assertTrue("off again: nothing in the ring", LaneLogger.adasCountsForTest()[1] == 0);
+        LaneLogger.drainAdasForTest(false);
+        System.out.println("PASS: the driver-assist map feed tap: off by default, a copy into the ring, cap, drops, repeats, its own file.");
+    }
+
+    private static void testAdasForward(File logs) throws Exception {
         com.mnsoft.navi.util.NaviConfig.sProjectionRoute = false;
-        props("persist.eg.ar_hud", "1");
-        com.mnsoft.navi.d.a.sendClusterData(2, null, null, null, null);
+        props("persist.eg.ar_hud", "1", "persist.eg.tbt_log", "1");
+        LaneLogger.isEnabled();
         LaneLogger.drainAdasForTest(true);
         LaneLogger.resetAdasForTest();
 
@@ -272,8 +413,10 @@ public class NaviLoggerTest {
         // Now send SEG segPath=0 reset + STUB: gen must bump 1 -> 2
         LaneLogger.tapAdasUnited(0x32, null, null, null, segPath0);
         LaneLogger.tapAdasUnited(0x33, null, null, null, stubExit);
-        // Non-map types (0x34 PROSHORT) are skipped
+        // Non-map types (0x34 PROSHORT) and tapAdas20/Parser are skipped when only forwarding is on (no log file created)
         LaneLogger.tapAdasUnited(0x34, null, null, null, pos13);
+        LaneLogger.tapAdas20(0x17d5, new int[]{1}, null, null);
+        LaneLogger.tapAdasParser(pos13, 0x6a);
         assertTrue("fwd only keeps 0x31-0x33 only", LaneLogger.adasCountsForTest()[1] == 8);
         LaneLogger.drainAdasForTest(true);
         pkt = LaneLogger.adasFwdPacketForTest();
@@ -281,17 +424,66 @@ public class NaviLoggerTest {
                 pkt != null && pkt.length == 14 && pkt[0] == 33 && pkt[1] == 20 && pkt[5] == 2 && pkt[6] == 1);
         assertTrue("fwd decoded stub place/ahead/sub/rp/ang/frcFow/lanes",
                 pkt[7] == 1994 && pkt[8] == 1961 && pkt[9] == 9 && pkt[10] == 9 && pkt[11] == 8 && pkt[12] == ((1 << 4) | 5) && pkt[13] == 2);
+        assertTrue("fwd without debug.eg.adas_log opens no file", !LaneLogger.adasStateForTest()[0]);
 
-        // Ring drop bumps horizon generation, resets odometer
+        // Ring drop bumps horizon generation, resets odometer, and logs adas-drop to navi log
         for (int i = 0; i < 260; i++) LaneLogger.tapAdasUnited(0x31, null, null, null, pos13);
         LaneLogger.drainAdasForTest(true);
         pkt = LaneLogger.adasFwdPacketForTest();
         assertTrue("ring drop bumps gen > 2 and restarts odo cleanly", pkt != null && pkt[5] > 2);
+        Thread.sleep(2500);
+        String tbtText = read(new File(logs, "evergreen_tbt_navi.log"));
+        assertTrue("ring drop logged as adas-drop", tbtText.contains("\tadas-drop\tdropped="));
 
         com.mnsoft.navi.util.NaviConfig.sProjectionRoute = false;
         props();
-        com.mnsoft.navi.d.a.sendClusterData(2, null, null, null, null);
+        LaneLogger.isEnabled();
         LaneLogger.drainAdasForTest(false);
         System.out.println("PASS: ADAS forward decoding, filtering, horizon gen & drop recovery verified.");
+    }
+
+    private static void testLogs(File logs) throws Exception {
+        File log = new File(logs, "evergreen_tbt_navi.log");
+        props("persist.eg.tbt_log", "1");
+        byte[] text3 = "Elm".getBytes("UTF-8");
+        LaneLogger.logSendClusterData(6123, new int[] {1, 2}, new double[] {37.5, -122.25}, new String[] {"Main Street", null, ""}, null);
+        LaneLogger.logSendClusterData(6124, new int[] {4}, null, null, text3);
+        LaneLogger.logNaviMessageB(6118, new int[] {3}, new double[] {37.5}, new String[] {"Home"});
+        LaneLogger.logSendClusterParser(text3, 0x10);
+        LaneLogger.logSendClusterParser(null, 0x11);
+        Thread.sleep(2500);
+        String text = read(log);
+        assertTrue("log: in the app's files folder, with its header", text.contains("\theader\tEvergreenNaviLogger"));
+        assertTrue("log: folder is 0700",
+                "rwx------".equals(PosixFilePermissions.toString(Files.getPosixFilePermissions(logs.toPath()))));
+        assertTrue("log: numbers as they are, each string and the positions as their length",
+                text.contains("\tsendClusterData\t6123\tfwd\t[1,2]\t<2 values>\t[<11 chars>,,]\tnull\n"));
+        assertTrue("log: the byte payload as its length", text.contains("\tsendClusterData\t6124\tfwd\t[4]\tnull\tnull\t<3 bytes>\n"));
+        assertTrue("log: message strings and positions as their length", text.contains("\tnavi-msgB\t6118\tfwd\t[3]\t<1 values>\t[<4 chars>]\n"));
+        assertTrue("log: a parser frame as its length", text.contains("\tnavi-parser\t16\tfwd\t3\t<3 bytes>\n")
+                && text.contains("\tnavi-parser\t17\tfwd\t0\tnull\n"));
+        // (each line starts with millisecond times, so the longitude is looked for with its decimals)
+        assertTrue("log: no name, position or payload in it", !text.contains("Main") && !text.contains("Home")
+                && !text.contains("37.5") && !text.contains("122.25") && !text.contains("456c6d"));
+
+        props("persist.eg.tbt_log", "1", "persist.eg.detailed_logs", "1");
+        LaneLogger.logNaviMessageB(6118, new int[] {3}, new double[] {37.5}, new String[] {"Home"});
+        LaneLogger.logSendClusterData(6124, new int[] {4}, null, null, text3);
+        LaneLogger.logSendClusterParser(text3, 0x10);
+        Thread.sleep(2500);
+        text = read(log);
+        assertTrue("detailed_logs=1: names and positions as they are", text.contains("\tnavi-msgB\t6118\tfwd\t[3]\t[37.5]\t[Home]\n"));
+        assertTrue("detailed_logs=1: payloads in hex", text.contains("\tsendClusterData\t6124\tfwd\t[4]\tnull\tnull\t456c6d\n")
+                && text.contains("\tnavi-parser\t16\tfwd\t3\t456c6d\n"));
+
+        props("persist.eg.tbt_log", "1");
+        log.delete();
+        Thread.sleep(2500);
+        LaneLogger.logNaviMessageB(6119, null, null, null);
+        Thread.sleep(2500);
+        text = read(log);
+        assertTrue("removed while open: a new log, with its header", text.contains("\theader\t")
+                && text.contains("\tnavi-msgB\t6119\t") && !text.contains("\tnavi-msgB\t6118\t"));
+        System.out.println("PASS: logs in the app's own folder; names, positions and text payloads only with detailed_logs.");
     }
 }

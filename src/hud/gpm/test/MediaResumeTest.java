@@ -2,6 +2,8 @@ import android.os.SystemProperties;
 import com.google.android.projection.service.GalConnectionSession;
 import com.google.android.projection.sink.navigation.LaneLogger;
 import com.google.android.projection.sink.navigation.MediaResume;
+import java.io.File;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -89,7 +91,14 @@ public class MediaResumeTest {
 
     public static void main(String[] args) throws Exception {
         com.google.android.projection.sink.navigation.TurnFormat.setSpeedUnitDirForTest(new java.io.File("/proc/evergreen-speed-unit-cannot-write"));
+        java.lang.reflect.Method aaDir = Class.forName("com.google.android.projection.sink.navigation.AaState")
+            .getDeclaredMethod("setDirForTest", File.class);
+        aaDir.setAccessible(true);
+        aaDir.invoke(null, new File("/proc/evergreen-aa-state-cannot-write"));
         System.out.println("Running MediaResumeTest...");
+        File dir = Files.createTempDirectory("mediaresume").toFile();
+        File logs = new File(dir, "files/evergreen");
+        LaneLogger.setLogDirForTest(logs);
         try {
             testFreshStart();
             testDropWhilePlaying();
@@ -104,9 +113,15 @@ public class MediaResumeTest {
             testPressFails();
             testSlept();
             testResumed();
+            testSessionLines();
+            testLog(logs);
         } finally {
             reset();
             MediaResume.setMockNowForTest(null);
+            if (logs.listFiles() != null) for (File f : logs.listFiles()) f.delete();
+            logs.delete();
+            new File(dir, "files").delete();
+            dir.delete();
         }
         System.out.println("PASS: MediaResumeTest.");
     }
@@ -387,5 +402,60 @@ public class MediaResumeTest {
         status(s, PLAYING);
         assertEquals("no press, no resumed line", n, MediaResume.linesForTest());
         System.out.println("PASS: the phone playing after a press is one line.");
+    }
+
+    private static void testSessionLines() {
+        reset();
+        Session s = start(1000);
+        assertEquals("first start", "start\tgap=-1\tslept=-1", MediaResume.lastSessionLineForTest());
+        status(s, PLAYING);
+        end(s, 61000);
+        assertEquals("end", "end\tlength=60000\tstate=2", MediaResume.lastSessionLineForTest());
+        MediaResume.setMockAsleepForTest(500);
+        Session t = start(68500);
+        assertEquals("next start", "start\tgap=7500\tslept=500", MediaResume.lastSessionLineForTest());
+        end(t, 69000);
+        assertEquals("end before any status", "end\tlength=500\tstate=-1", MediaResume.lastSessionLineForTest());
+        String before = MediaResume.lastSessionLineForTest();
+        end(t, 70000);
+        start(70000, (Session) null);
+        assertEquals("a second end or a null session: no line", before, MediaResume.lastSessionLineForTest());
+        System.out.println("PASS: each session's start and end is a line.");
+    }
+
+    private static void testLog(File logs) throws Exception {
+        File log = new File(logs, "evergreen_tbt_aa.log");
+        reset("persist.eg.tbt_log", "1");
+        playingUntil(0, 1000);
+        Session s = start(9000);
+        status(s, PAUSED);
+        MediaResume.setMockNowForTest(12000L);
+        status(s, PLAYING);
+        Session t = start(500000);
+        status(t, PLAYING);
+        Thread.sleep(2500);
+        String text = log.exists() ? new String(Files.readAllBytes(log.toPath()), "UTF-8") : "";
+        assertTrue("log: sent", text.contains("\tmedia-resume\tsent\tgap=8000\tend_state=2\tstate=3\n"));
+        assertTrue("log: skipped", text.contains("\tmedia-resume\tskipped:fresh\tgap=-1\tend_state=-1\tstate=2\n"));
+        assertTrue("log: resumed", text.contains("\tmedia-resume\tresumed\tafter=3000\n"));
+        assertTrue("log: session start", text.contains("\taa-session\tstart\tgap=8000\tslept=0\n"));
+        assertTrue("log: session end", text.contains("\taa-session\tend\tlength=1000\tstate=2\n"));
+        int n = 0;
+        for (String line : text.split("\n")) {
+            if (!line.contains("\tmedia-resume\t")) continue;
+            n++;
+            assertTrue("log: numbers and short reasons only: " + line,
+                    line.matches("\\d+\t\\d+\tmedia-resume\t(sent|resumed|skipped:[a-z-]+)(\t[a-z_]+=-?\\d+)+"));
+        }
+        assertEquals("log: one line per decision and one for the resume", 4, n);
+        n = 0;
+        for (String line : text.split("\n")) {
+            if (!line.contains("\taa-session\t")) continue;
+            n++;
+            assertTrue("log: session lines are numbers only: " + line,
+                    line.matches("\\d+\t\\d+\taa-session\t(start|end)(\t[a-z_]+=-?\\d+)+"));
+        }
+        assertEquals("log: three starts and one end", 4, n);
+        System.out.println("PASS: each decision is one line in the log.");
     }
 }

@@ -23,6 +23,8 @@ sh ./svc/hotspot-firewall.sh remove && log "hotspot firewall rules taken out (if
 if updating; then
     log "update: ADB over network left as it is for the new version"
 else
+    # the turn-by-turn apps' switches this package turned on (EVERGREEN-AR-HUD and the others)
+    hud_clear
     adb_net_restore
 fi
 sync
