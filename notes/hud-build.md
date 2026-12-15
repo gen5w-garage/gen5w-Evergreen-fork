@@ -177,13 +177,27 @@ blocks, and parses neither. These lines hold the route: they stay with the logs.
 
 H.265 video (`aa_hevc`): GPM offers the phone H.264 (codec type 3). With `aa_hevc` at 1 when
 GPM's service starts (at boot), `AaHevc` tests once, on a thread of its own: the Android Auto
-library must hold `video/hevc` (none of the committed libraries does, so the test fails and GPM
-keeps H.264), and a `video/hevc` decoder must be made and configured for 1920×1080, then
+library must hold `video/hevc` (only `patch_library_hevc.py` adds it, so a set with another
+library never passes), and a `video/hevc` decoder must be made and configured for 1920×1080, then
 released. Once it has passed, each session that starts offers 7 (H.265); a failed test, one not
 finished as the session starts, or the switch off keeps 3, and nothing waits for the test. On takes
 effect after a restart, off at the next session. The test's result, each offer (with the reason
 when the switch is on and it stays 3) and the type the phone's Setup chose are `aa-hevc` lines in
-logcat (tag `Leafia`) and in the turn-by-turn log.
+logcat (tag `Leafia`) and in the turn-by-turn log; the library logs the decoder's MIME as it starts
+it. The library (`patch_library_hevc.py`, below): the Setup's parse takes 7 (on any media channel:
+an audio Setup naming 7 would now parse and reach the audio sink, which doesn't check the type; the
+audio focus request, which shares the parse code, still refuses it); the video sink takes a Setup
+of 3, or of 7 when 7 was offered, and keeps its type for the session, as the decoder can be made
+again without a new Setup; the decoder is `video/hevc` when both say 7; and with 7 offered each
+video configuration carries field 10 = 7 as well as the service's field 1 (the configuration's
+field 7, the viewing distance, which GPM leaves at 0 so it is never sent, is written as 10).
+Whatever the switch, a decoder that can't be made no longer crashes GPM: the renderer stops, with
+no picture until the next surface or resume. Open until a car test: whether the phone reads the
+codec from field 1 or field 10 (both are sent), and whether it tries H.265 at protocol 1.6 or only
+from 6.0 (the protocol version, above: `setprop debug.eg.gal_version 1.6` over a persistent later
+version, then 6.0). A phone whose own encoder test fails sends a Setup of 3, which plays as H.264.
+The head unit's own decoder takes H.265 only with its media libraries patched for it, which is a
+package of its own.
 
 Name probe (`debug.eg.name_probe`, not persistent): for filming how the cluster and HUD draw a
 name while parked: line breaks (the cluster's road name takes one: two lines), how many lines and
@@ -308,7 +322,7 @@ in the system log (tag `Leafia`), with the pop-up type and times in ms.
 | `src/hud/gpm/test/` | `TurnFormatTest`, `LaneLoggerTest`, `MediaResumeTest`, `TbtReplayTest`, `AaStateTest`, `ConnectivityKeyTest`, `AaLinkTest` and `AaHevcTest` with small `android.os` shims; `DriveReplayTest`, recorded callbacks in `test/fixtures` (numbers and lane strings only) replayed in virtual time; `ClusterBudgetTest` (the sends to the cluster through those drives, by kind and per minute, against the build before the lane box sequence, and no repeats but the named keep-alives); `PerfBudgetTest` (allocation and time of the lane box rebuild, the junction verdicts and the bar, on C1 only so every allocation counts); `sh src/hud/gpm/test/run.sh` |
 | `src/hud/navi/src/`, `src/hud/navi/stubs/` | The navigation app's `LaneLogger` (its log, the car's lanes for GPM, the driver-assist feed's tap), and a `NaviConfig` stub |
 | `src/hud/navi/test/` | `NaviLoggerTest`; `NaviPerfTest` (the tap allocates nothing over 100,000 calls, on and off); `adas_alloc_check.py` (the tap's path on the engine's threads allocates nothing, from `javap`); `patch_smali_test.py` (the tap's hooks: the first statement, the parameters in order, no result taken; the car-lanes hook inside the app's lane-frame drop (#42), refused without it); `sh src/hud/navi/test/run.sh` |
-| `src/hud/lib/` | `patch_library_nav.py`: the EV library (or the turn-by-turn one) with the navigation channel's 0x8008 and 0x8009 logged and handled, the version request read from `gal-version`, and no reply to a message it doesn't handle in a session that asks for more than 1.7 (above); `navraw.s`, the code it appends; `emulate_nav.py`, the patched sites run in an emulator at any load address |
+| `src/hud/lib/` | `patch_library_nav.py`: the EV library (or the turn-by-turn one) with the navigation channel's 0x8008 and 0x8009 logged and handled, the version request read from `gal-version`, and no reply to a message it doesn't handle in a session that asks for more than 1.7 (above); `navraw.s`, the code it appends; `emulate_nav.py`, the patched sites run in an emulator at any load address; `patch_library_hevc.py` on top of that: H.265 video when GPM offers it (switch `aa_hevc`, above), `hevcraw.s` the code it appends, `emulate_hevc.py` its tests (the library loaded and relocated as the linker would, each path run patched, as it was, and with each site put back) |
 | `src/hud/patch_hud_smali.py` | Every hand edit to the apps' own smali (GPM: `GpmNaviTBTManager`, `VideoSink`, `NavigationStatus`, `SensorSource`, `sink/b/j`, `sink/b/l`, `GalReceiver`, `GalReceiverService`, `GalReceiverService$ConnectionHandler`, `GalConnectionSession`, `GalConnectionSession$3`, `GalReceiverService$3`, `$6`, `$13`; navigation: `sendClusterData`, cluster messages, status calls, the driver-assist feed's entries), as anchored edits |
 | `src/hud/gpm/test/patch_smali_test.py` | The connection timing's three hooks only add the pass through `AaLink` (nothing of GPM's changes) and refuse other shapes; the `AaHevc` hooks (the codec type offered, between GPM's value and the native call; the Setup's type; the test after the service's `onCreate`); the `MediaResume` and `ConnectivityKey` hooks; the destination path and the roundabout hand-over to GPM's method; the name hooks, the turn list's names through `NameLines` and the check that every name sent is; the check of our calls and field references into GPM's classes (run by `src/hud/gpm/test/run.sh`) |
 | `src/hud/build.sh` | The whole rebuild, and the check against the committed set |
@@ -443,35 +457,43 @@ loosening the check.
 
 ### The library
 
-This car set's EV library (`patches/neev23_260903/libautoreceiver_infobank.ev.lpd`, `510637a3…`)
+This car set's EV library (`patches/neev23_260903/libautoreceiver_infobank.ev.lpd`, `75642c8b…`)
 is the common EV library (`d83e9f44…`, `notes/ev-features.md`) with `src/hud/lib/patch_library_nav.py`
-on top; the other sets keep the common one. It handles and logs the navigation channel's 0x8008
-and 0x8009, and reads the version request from `gal-version` (above). In a session whose request
-asks for more than 1.7 it keeps the router's "unexpected message" reply from being sent:
-`MessageRouter::sendUnexpectedMessage` logs `Dropped unexpected message on channel %d` and returns
-0 without queueing the reply. At 1.7 and lower it logs and queues as the stock library does. The
-library doesn't keep the version the phone reports (it hands it to GPM), so the version request
-decides: it sets a byte just past `.bss` (the writable segment grows by 4 bytes) for a request
-above 1.7 and clears it otherwise, once per session. The docstring lists the sites and why. To
-rebuild it (Python with `capstone==5.0.1` and `unicorn`):
+and then `src/hud/lib/patch_library_hevc.py` on top; the other sets keep the common one. The first
+handles and logs the navigation channel's 0x8008 and 0x8009, and reads the version request from
+`gal-version` (above). In a session whose request asks for more than 1.7 it keeps the router's
+"unexpected message" reply from being sent: `MessageRouter::sendUnexpectedMessage` logs `Dropped
+unexpected message on channel %d` and returns 0 without queueing the reply. At 1.7 and lower it
+logs and queues as the stock library does. The library doesn't keep the version the phone reports
+(it hands it to GPM), so the version request decides: it sets a byte just past `.bss` (the
+writable segment grows by 4 bytes) for a request above 1.7 and clears it otherwise, once per
+session. The second takes H.265 video when GPM offers it (switch `aa_hevc`, above). Each
+docstring lists its sites. To rebuild it (Python with `capstone==5.0.1` and `unicorn`):
 
 ```
 lpatch-host delta patches/common/libautoreceiver_infobank.ev.lpd <stock lib> <work>/lib-ev.so
 python3 -I src/hud/lib/patch_library_nav.py <work>/lib-ev.so <work>/lib-ev-nav.so
 python3 -I src/hud/lib/emulate_nav.py <work>/lib-ev-nav.so
-python3 tools/mkdelta.py <stock lib> <work>/lib-ev-nav.so patches/neev23_260903/libautoreceiver_infobank.ev.lpd
+python3 -I src/hud/lib/patch_library_hevc.py <work>/lib-ev-nav.so <work>/lib-ev-nav-hevc.so
+python3 -I src/hud/lib/emulate_hevc.py <work>/lib-ev-nav-hevc.so
+python3 tools/mkdelta.py <stock lib> <work>/lib-ev-nav-hevc.so patches/neev23_260903/libautoreceiver_infobank.ev.lpd
 lpatch-host delta patches/neev23_260903/libautoreceiver_infobank.ev.lpd <stock lib> <work>/check.so
 ```
 
-The stock library is `48ee793a…`. The patch refuses an input it doesn't know (md5, the bytes at
-each site, the size, the last and the writable program header, the log line's place and that it
-is the only one), checks the disassembly of the result, that the appended code reaches the byte,
-and both log lines, and gives `510637a3…` (from the turn-by-turn library `afbfd0e6…`,
-`4d306345…`). `emulate_nav.py` runs each reply case through a run of sessions at 1.6, 1.7 and
-later versions, on the patched library, with the reply's three sites as they were, and with each
-put back alone, and fails a write outside the writable segment or into its RELRO part. It prints
-`all ok` (on the
-unpatched library `FAILED: 113 checks`). Then the set's `2_tbt+ev file` line takes the new md5, and
+The stock library is `48ee793a…`. The patch refuses an input it doesn't know (md5, the bytes at each
+site, the size, the last and the writable program header, the log line's place and that it is the
+only one), checks the disassembly of the result, that the appended code reaches the byte, and both
+log lines, and gives `510637a3…` (from the turn-by-turn library `afbfd0e6…`, `4d306345…`).
+`emulate_nav.py` runs each reply case through a run of sessions at 1.6, 1.7 and later versions, on
+the patched library, with the reply's three sites as they were, and with each put back alone, and
+fails a write outside the writable segment or into its RELRO part. It prints `all ok` (on the
+unpatched library
+`FAILED: 113 checks`). `patch_library_hevc.py` takes only `510637a3…` and checks the same (and the
+code its appended code branches to, Setup's vtable entry, and that `video/hevc` is not there yet);
+it gives `75642c8b…`. `emulate_hevc.py` refuses a library without it, runs every case on the patched
+library, on the same library with its sites as they were, and with each site put back alone, and
+prints `all ok` (60 checks). Then the set's `2_tbt+ev file` line takes the new md5, and
 `tools/compat-built.py` as above; in the mock install the library differs too. After a change to
-`navraw.s`, `--assemble` (llvm-mc, ld.lld, llvm-objcopy) rebuilds the appended bytes and compares
-them with the ones the script holds: put the new ones in `STUB`, and the disassembly in `EXPECT`.
+`navraw.s` or `hevcraw.s`, `--assemble` (llvm-mc, ld.lld, llvm-objcopy) rebuilds the appended bytes
+and compares them with the ones the script holds: put the new ones in `STUB`, and the disassembly in
+`EXPECT`.
