@@ -157,9 +157,23 @@ which comes first while it is set): the Android Auto library asks the phone for 
 phone sends some navigation messages only to later versions: the vehicle energy forecast (0x8008) to
 5.1 and later, route info (0x8009) perhaps to 7.0 and later. Set to `M.m` (from 1.6 to 99.99),
 `GalReceiver.start` writes it to GPM's `files/evergreen/gal-version` just before each session's
-link starts; any other value removes the file. Only a library patched to read that file asks the
-phone for `M.m` (none of the committed libraries yet): with any other the file is ignored and the
-request stays 1.6. The choice is a `gal-version` line in the turn-by-turn log.
+link starts, and the library's version request (this car set's EV library, below) reads the file,
+empties it and asks for `M.m`; any other value removes the file, and the request is 1.6 as before
+(`debug.eg.gal_version` at 1.6, or at any other value, keeps a persistent version from the
+sessions until a restart). Other libraries ignore the file. The choice is a `gal-version` line in
+the turn-by-turn log, and the library logs the phone's answer (`Phone reported version major=%hu
+minor=%hu`, tag `GalReceiver`, logcat's system buffer). The phone answers with its own version
+and from then on treats the session as the version asked for, so audio and video can change with
+it (no acknowledgement of each audio frame from 5.0, media and video options from 5.1 and 6.0,
+which the head unit doesn't handle). The stock library answers a message it doesn't handle with an
+"unexpected message" reply, on which a phone can reset the link. In a session whose request is 1.7
+or lower (1.6 without a file) this library does the same, with the stock line `Sending unexpected
+message on channel %d`. In a session that asks for more it sends no reply and logs the message
+instead: the endpoint's own line (the media endpoints' `Failed to dispatch message of type %d
+size=%lu`), then `Dropped unexpected message on channel %d` (tag `GalReceiver`, logcat's system
+buffer). The library logs 0x8008 and 0x8009 as `raw-turn` lines of event 33 starting `M `
+and `J ` (the length, then up to 600 bytes in hex), as it does the step (`S `) and position (`P `)
+blocks, and parses neither. These lines hold the route: they stay with the logs.
 
 H.265 video (`aa_hevc`): GPM offers the phone H.264 (codec type 3). With `aa_hevc` at 1 when
 GPM's service starts (at boot), `AaHevc` tests once, on a thread of its own: the Android Auto
@@ -294,6 +308,7 @@ in the system log (tag `Leafia`), with the pop-up type and times in ms.
 | `src/hud/gpm/test/` | `TurnFormatTest`, `LaneLoggerTest`, `MediaResumeTest`, `TbtReplayTest`, `AaStateTest`, `ConnectivityKeyTest`, `AaLinkTest` and `AaHevcTest` with small `android.os` shims; `DriveReplayTest`, recorded callbacks in `test/fixtures` (numbers and lane strings only) replayed in virtual time; `ClusterBudgetTest` (the sends to the cluster through those drives, by kind and per minute, against the build before the lane box sequence, and no repeats but the named keep-alives); `PerfBudgetTest` (allocation and time of the lane box rebuild, the junction verdicts and the bar, on C1 only so every allocation counts); `sh src/hud/gpm/test/run.sh` |
 | `src/hud/navi/src/`, `src/hud/navi/stubs/` | The navigation app's `LaneLogger` (its log, the car's lanes for GPM, the driver-assist feed's tap), and a `NaviConfig` stub |
 | `src/hud/navi/test/` | `NaviLoggerTest`; `NaviPerfTest` (the tap allocates nothing over 100,000 calls, on and off); `adas_alloc_check.py` (the tap's path on the engine's threads allocates nothing, from `javap`); `patch_smali_test.py` (the tap's hooks: the first statement, the parameters in order, no result taken; the car-lanes hook inside the app's lane-frame drop (#42), refused without it); `sh src/hud/navi/test/run.sh` |
+| `src/hud/lib/` | `patch_library_nav.py`: the EV library (or the turn-by-turn one) with the navigation channel's 0x8008 and 0x8009 logged and handled, the version request read from `gal-version`, and no reply to a message it doesn't handle in a session that asks for more than 1.7 (above); `navraw.s`, the code it appends; `emulate_nav.py`, the patched sites run in an emulator at any load address |
 | `src/hud/patch_hud_smali.py` | Every hand edit to the apps' own smali (GPM: `GpmNaviTBTManager`, `VideoSink`, `NavigationStatus`, `SensorSource`, `sink/b/j`, `sink/b/l`, `GalReceiver`, `GalReceiverService`, `GalReceiverService$ConnectionHandler`, `GalConnectionSession`, `GalConnectionSession$3`, `GalReceiverService$3`, `$6`, `$13`; navigation: `sendClusterData`, cluster messages, status calls, the driver-assist feed's entries), as anchored edits |
 | `src/hud/gpm/test/patch_smali_test.py` | The connection timing's three hooks only add the pass through `AaLink` (nothing of GPM's changes) and refuse other shapes; the `AaHevc` hooks (the codec type offered, between GPM's value and the native call; the Setup's type; the test after the service's `onCreate`); the `MediaResume` and `ConnectivityKey` hooks; the destination path and the roundabout hand-over to GPM's method; the name hooks, the turn list's names through `NameLines` and the check that every name sent is; the check of our calls and field references into GPM's classes (run by `src/hud/gpm/test/run.sh`) |
 | `src/hud/build.sh` | The whole rebuild, and the check against the committed set |
@@ -426,3 +441,37 @@ committed build. Then, from `<work dir>/out`:
 A smali anchor that no longer fits stops the script; fix the edit rather than
 loosening the check.
 
+### The library
+
+This car set's EV library (`patches/neev23_260903/libautoreceiver_infobank.ev.lpd`, `510637a3…`)
+is the common EV library (`d83e9f44…`, `notes/ev-features.md`) with `src/hud/lib/patch_library_nav.py`
+on top; the other sets keep the common one. It handles and logs the navigation channel's 0x8008
+and 0x8009, and reads the version request from `gal-version` (above). In a session whose request
+asks for more than 1.7 it keeps the router's "unexpected message" reply from being sent:
+`MessageRouter::sendUnexpectedMessage` logs `Dropped unexpected message on channel %d` and returns
+0 without queueing the reply. At 1.7 and lower it logs and queues as the stock library does. The
+library doesn't keep the version the phone reports (it hands it to GPM), so the version request
+decides: it sets a byte just past `.bss` (the writable segment grows by 4 bytes) for a request
+above 1.7 and clears it otherwise, once per session. The docstring lists the sites and why. To
+rebuild it (Python with `capstone==5.0.1` and `unicorn`):
+
+```
+lpatch-host delta patches/common/libautoreceiver_infobank.ev.lpd <stock lib> <work>/lib-ev.so
+python3 -I src/hud/lib/patch_library_nav.py <work>/lib-ev.so <work>/lib-ev-nav.so
+python3 -I src/hud/lib/emulate_nav.py <work>/lib-ev-nav.so
+python3 tools/mkdelta.py <stock lib> <work>/lib-ev-nav.so patches/neev23_260903/libautoreceiver_infobank.ev.lpd
+lpatch-host delta patches/neev23_260903/libautoreceiver_infobank.ev.lpd <stock lib> <work>/check.so
+```
+
+The stock library is `48ee793a…`. The patch refuses an input it doesn't know (md5, the bytes at
+each site, the size, the last and the writable program header, the log line's place and that it
+is the only one), checks the disassembly of the result, that the appended code reaches the byte,
+and both log lines, and gives `510637a3…` (from the turn-by-turn library `afbfd0e6…`,
+`4d306345…`). `emulate_nav.py` runs each reply case through a run of sessions at 1.6, 1.7 and
+later versions, on the patched library, with the reply's three sites as they were, and with each
+put back alone, and fails a write outside the writable segment or into its RELRO part. It prints
+`all ok` (on the
+unpatched library `FAILED: 113 checks`). Then the set's `2_tbt+ev file` line takes the new md5, and
+`tools/compat-built.py` as above; in the mock install the library differs too. After a change to
+`navraw.s`, `--assemble` (llvm-mc, ld.lld, llvm-objcopy) rebuilds the appended bytes and compares
+them with the ones the script holds: put the new ones in `STUB`, and the disassembly in `EXPECT`.
