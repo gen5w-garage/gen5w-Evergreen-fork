@@ -119,6 +119,8 @@ PATH="$WORK/bin:$PATH" ANDROID_HOME="$ANDROID_HOME" sh "$ROOT/ev/gpm-ev/build.sh
 rm -rf "$WORK/gpm-ev-smali"
 mv "$ROOT/ev/build/gpm-smali" "$WORK/gpm-ev-smali"
 rmdir "$ROOT/ev/build" 2> /dev/null || true
+# Every name the EV build sends still goes through NameLines (two lines at most).
+"$PYTHON" "$HUD/patch_hud_smali.py" check-names "$WORK/gpm-ev-smali"
 assemble "$WORK/gpm-ev-smali" "$OUT/HKMC_GPM.ev.dex"
 
 # 5. APKs and deltas, compared with the committed patches. A difference leaves

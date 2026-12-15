@@ -1,7 +1,14 @@
 import android.os.SystemProperties;
 import com.google.android.projection.sink.navigation.LaneLogger;
+import com.google.android.projection.sink.navigation.NameLines;
+import com.google.android.projection.sink.navigation.NameProbe;
+import com.google.android.projection.sink.navigation.TurnFormat;
+import java.io.File;
+import java.io.FileOutputStream;
 
 public class LaneLoggerTest {
+    private static File sTmp;
+
     private static void assertTrue(String msg, boolean cond) {
         if (!cond) {
             System.err.println("FAIL: " + msg);
@@ -23,10 +30,20 @@ public class LaneLoggerTest {
         }
     }
 
+    private static void write(File f, String text) throws Exception {
+        FileOutputStream out = new FileOutputStream(f);
+        try {
+            out.write(text.getBytes("UTF-8"));
+        } finally {
+            out.close();
+        }
+    }
+
     private static void props(String... kv) {
         SystemProperties.clearForTest();
         for (int i = 0; i < kv.length; i += 2) SystemProperties.setForTest(kv[i], kv[i + 1]);
         LaneLogger.resetSwitchCachesForTest();
+        TurnFormat.resetFlagCachesForTest();
     }
 
     /** The switch is read at its first use, also in GPM's first 2 s after boot: unset is off. */
@@ -43,16 +60,378 @@ public class LaneLoggerTest {
     }
 
     public static void main(String[] args) throws Exception {
+        // A North American unit, as the drives were recorded: GPM's start() gives TurnFormat
+        // GPM's exit rule (the car navigation's exit cards)
+        TurnFormat.setExitCards(164);
+        TurnFormat.setSpeedUnitDirForTest(new java.io.File("/proc/evergreen-speed-unit-cannot-write"));
         System.out.println("Running LaneLoggerTest...");
+        sTmp = File.createTempFile("hudtest", "");
+        sTmp.delete();
+        sTmp.mkdirs();
         try {
+            testSwitches();
+            testCoarseApproaches();
+            testAppKindAndPlaceholder();
+            testStepsCountdown();
             testNightHoldFirstRead();
             testNightHold();
             testNightTickWithoutSession();
+            testStepTextRoadFirst();
             testDensity();
         } finally {
             props();
+            for (File f : sTmp.listFiles()) f.delete();
+            sTmp.delete();
         }
         System.out.println("PASS: LaneLoggerTest.");
+    }
+
+    private static void testSwitches() throws Exception {
+        // Each switch is on only when its property is 1.
+        props("persist.eg.ar_hud", "1");
+        assertTrue("ar_hud=1: on", TurnFormat.isArHudEnabled());
+        props("persist.eg.ar_hud", "0");
+        assertTrue("ar_hud=0: off", !TurnFormat.isArHudEnabled());
+        props();
+        assertTrue("ar_hud unset: off", !TurnFormat.isArHudEnabled());
+        props("persist.eg.ar_hud", "");
+        assertTrue("ar_hud empty: off", !TurnFormat.isArHudEnabled());
+        props("persist.eg.ar_hud", "yes");
+        assertTrue("ar_hud other than 1: off", !TurnFormat.isArHudEnabled());
+
+        // Forks always use the car's own arrows with the car-style format; ar_forks is no longer read
+        props("persist.eg.ar_hud", "1", "persist.eg.ar_forks", "0");
+        assertTrue("forks follow ar_hud (ar_forks=0 ignored)", TurnFormat.isArForksEnabled());
+        props("persist.eg.ar_hud", "0", "persist.eg.ar_forks", "1");
+        assertTrue("forks need ar_hud", !TurnFormat.isArForksEnabled());
+
+        // The smooth countdown follows ar_hud (ar_smooth not read)
+        props("persist.eg.ar_hud", "1", "persist.eg.ar_smooth", "0");
+        assertTrue("ar_hud=1: smooth", TurnFormat.isArSmoothEnabled());
+        props("persist.eg.ar_hud", "0", "persist.eg.ar_smooth", "1");
+        assertTrue("ar_hud=0: not smooth", !TurnFormat.isArSmoothEnabled());
+        System.out.println("PASS: switches from persist.eg.*, on only at 1.");
+    }
+
+    /**
+     * Approaches to a turn from an app that sends its displayed distance as its metres (tenths of a
+     * mile, then feet by 50 below 0.1 mi), each second, rounding down, to the nearest or up. The
+     * rounding is learned from the first turns.
+     */
+    private static void testCoarseApproaches() throws Exception {
+        File unitDir = new File(sTmp, "speed-unit");
+        unitDir.mkdirs();
+        write(new File(unitDir, "car-speed-unit-ok"), "kmh\n");
+        final float tenth = 160.9344f;
+        String[] modes = {"down", "nearest", "up"};
+        float[] wantRounding = {1.0f, 0.5f, 0.0f};
+        for (int mi = 0; mi < modes.length; mi++) {
+            String mode = modes[mi];
+            props("persist.eg.ar_hud", "1");
+            LaneLogger.resetLaneDedupe();
+            TurnFormat.resetTrapForTest();
+            TurnFormat.setSpeedUnitDirForTest(unitDir);
+            TurnFormat.setArHudFlagForTest(true);
+            TurnFormat.setArSmoothFlagForTest(false);
+            TurnFormat.resetTravelForTest();
+            TurnFormat.onStatus(0);
+            TurnFormat.onStatus(1);
+            long t = 100000L;
+            TurnFormat.setMockNowForTest(t);
+            LaneLogger.setMockNowForTest(t);
+            final float v = 15.0f; // 54 km/h
+            TurnFormat.onVehicleSpeed(54, true);
+            float trav = 0.0f;
+            for (int turn = 0; turn < 4; turn++) {
+                TurnFormat.onNextTurn(turn % 2 == 0 ? 4 : 5, 2, -1);
+                float turnAt = trav + 1300.0f;
+                for (int step = 0; ; step++) {
+                    float d = turnAt - trav;
+                    if (d < 5.0f) break;
+                    // the app's reading
+                    int meters, disp, unit;
+                    if (d >= tenth) {
+                        double x = d / tenth;
+                        int n = "down".equals(mode) ? (int) Math.floor(x) : "up".equals(mode) ? (int) Math.ceil(x) : (int) Math.round(x);
+                        disp = n * 100;
+                        unit = 4;
+                        meters = Math.round(n * tenth);
+                    } else {
+                        int ft = (int) Math.floor(d / 0.3048f / 50.0f) * 50;
+                        disp = ft * 1000;
+                        unit = 6;
+                        meters = Math.round(ft * 0.3048f);
+                    }
+                    TurnFormat.onNextTurnDistance(meters, disp, unit);
+                    t += 1000L;
+                    trav += v;
+                    TurnFormat.setMockNowForTest(t);
+                    LaneLogger.setMockNowForTest(t);
+                    // the car reports its speed on a change: 54 and 55 km/h by turns, every 20 s
+                    if (step % 20 == 19) TurnFormat.onVehicleSpeed(step % 40 == 19 ? 55 : 54, true);
+                }
+                trav = turnAt + 40.0f;
+            }
+            float learned = TurnFormat.learnedRoundingForTest();
+            System.out.println("  " + mode + ": rounding learned " + learned);
+            assertTrue(mode + ": the rounding learned (" + learned + ", want " + wantRounding[mi] + ")",
+                    !Float.isNaN(learned) && Math.abs(learned - wantRounding[mi]) <= 0.15f);
+        }
+        TurnFormat.onStatus(0);
+        TurnFormat.setMockNowForTest(null);
+        LaneLogger.setMockNowForTest(null);
+        TurnFormat.setArHudFlagForTest(false);
+        TurnFormat.resetTrapForTest();
+        TurnFormat.resetTravelForTest();
+        TurnFormat.setSpeedUnitDirForTest(new java.io.File("/proc/evergreen-speed-unit-cannot-write"));
+        LaneLogger.resetLaneDedupe();
+        props();
+        System.out.println("PASS: an app's displayed distance, its step edges and its rounding.");
+    }
+
+    /**
+     * A display-step app's countdown between its steps (TurnFormat.stepsEstimateForTest), from a step
+     * edge on while the app still reads the same tenth, half a second after a reading as well as at
+     * it, for rounding down, to the nearest and up: before the app's rounding is learned, from the
+     * starting rounding (off by at most its difference from the app's, in a step, and 25 m); once it
+     * is learned, within 25 m of the true distance. An exact app never gets one.
+     */
+    private static void testStepsCountdown() throws Exception {
+        File unitDir = new File(sTmp, "speed-unit-steps");
+        unitDir.mkdirs();
+        write(new File(unitDir, "car-speed-unit-ok"), "kmh\n");
+        final float tenth = 160.9344f;
+        String[] modes = {"down", "nearest", "up"};
+        float[] share = {1.0f, 0.5f, 0.0f};
+        for (int mi = 0; mi < modes.length; mi++) {
+            String mode = modes[mi];
+            float startAllow = Math.abs(TurnFormat.roundingStartForTest() - share[mi]) * tenth + 25.0f;
+            props("persist.eg.ar_hud", "1");
+            LaneLogger.resetLaneDedupe();
+            TurnFormat.resetTrapForTest();
+            TurnFormat.setSpeedUnitDirForTest(unitDir);
+            TurnFormat.setArHudFlagForTest(true);
+            TurnFormat.setArSmoothFlagForTest(false);
+            TurnFormat.resetTravelForTest();
+            TurnFormat.onStatus(0);
+            TurnFormat.onStatus(1);
+            long t = 100000L;
+            TurnFormat.setMockNowForTest(t);
+            final float v = 15.0f; // 54 km/h
+            TurnFormat.onVehicleSpeed(54, true);
+            int early = 0, earlyOff = 0, checked = 0, off = 0;
+            float trav = 0.0f, worst = 0.0f;
+            for (int turn = 0; turn < 4; turn++) {
+                TurnFormat.onNextTurn(turn % 2 == 0 ? 4 : 5, 2, -1);
+                float turnAt = trav + 1300.0f;
+                for (int step = 0; ; step++) {
+                    float d = turnAt - trav;
+                    if (d < 5.0f) break;
+                    int meters, disp, unit;
+                    if (d >= tenth) {
+                        double x = d / tenth;
+                        int n = "down".equals(mode) ? (int) Math.floor(x) : "up".equals(mode) ? (int) Math.ceil(x) : (int) Math.round(x);
+                        disp = n * 100;
+                        unit = 4;
+                        meters = Math.round(n * tenth);
+                    } else {
+                        int ft = (int) Math.floor(d / 0.3048f / 50.0f) * 50;
+                        disp = ft * 1000;
+                        unit = 6;
+                        meters = Math.round(ft * 0.3048f);
+                    }
+                    TurnFormat.onNextTurnDistance(meters, disp, unit);
+                    for (int half = 0; half < 2; half++) {
+                        float est = TurnFormat.stepsEstimateForTest();
+                        float dt = d - half * v / 2.0f;
+                        if (!Float.isNaN(est) && Float.isNaN(TurnFormat.learnedRoundingForTest())) {
+                            early++;
+                            if (Math.abs(est - dt) > startAllow) {
+                                earlyOff++;
+                                if (earlyOff < 4) System.out.println("  " + mode + ": before learning, estimate " + est + " with the turn " + dt + " m on");
+                            }
+                        } else if (!Float.isNaN(est)) {
+                            checked++;
+                            worst = Math.max(worst, Math.abs(est - dt));
+                            if (Math.abs(est - dt) > 25.0f) {
+                                off++;
+                                if (off < 4) System.out.println("  " + mode + ": estimate " + est + " with the turn " + dt + " m on");
+                            }
+                        }
+                        TurnFormat.setMockNowForTest(t + 500L * (half + 1));
+                    }
+                    t += 1000L;
+                    trav += v;
+                    TurnFormat.setMockNowForTest(t);
+                    if (step % 20 == 19) TurnFormat.onVehicleSpeed(step % 40 == 19 ? 55 : 54, true);
+                }
+                trav = turnAt + 40.0f;
+            }
+            System.out.println("  " + mode + ": " + early + " estimates before the rounding is learned, " + checked + " after, the worst " + worst + " m off");
+            assertTrue(mode + ": estimates from the starting rounding before it is learned (" + early + ")", early >= 5);
+            assertTrue(mode + ": each within " + startAllow + " m before it is learned (" + earlyOff + " not)", earlyOff == 0);
+            assertTrue(mode + ": estimates once it is (" + checked + ")", checked >= 20);
+            assertTrue(mode + ": each within 25 m (" + off + " not)", off == 0);
+        }
+        // an exact app: its metres aren't its display value, so never
+        TurnFormat.onStatus(0);
+        TurnFormat.onStatus(1);
+        TurnFormat.onNextTurn(4, 2, -1);
+        TurnFormat.onNextTurnDistance(617, 400, 4);
+        TurnFormat.onNextTurnDistance(600, 400, 4);
+        TurnFormat.onNextTurnDistance(470, 300, 4);
+        assertTrue("an exact app: no estimate", Float.isNaN(TurnFormat.stepsEstimateForTest()));
+        TurnFormat.onStatus(0);
+        TurnFormat.setMockNowForTest(null);
+        TurnFormat.setArHudFlagForTest(false);
+        TurnFormat.resetTrapForTest();
+        TurnFormat.resetTravelForTest();
+        TurnFormat.setSpeedUnitDirForTest(new java.io.File("/proc/evergreen-speed-unit-cannot-write"));
+        LaneLogger.resetLaneDedupe();
+        props();
+        System.out.println("PASS: a display-step app's countdown between its steps.");
+    }
+
+    /**
+     * What the app sends as its metres, decided per guidance: exact after two readings in wide steps
+     * that weren't the display value, in steps after two that were. A placeholder distance (0 m, or
+     * the last turn's when it was near, at a new maneuver; 0 m mid-maneuver from farther than the car
+     * went) is held only for an app in steps.
+     */
+    private static void testAppKindAndPlaceholder() throws Exception {
+        File unitDir = new File(sTmp, "speed-unit-kind");
+        unitDir.mkdirs();
+        write(new File(unitDir, "car-speed-unit-ok"), "kmh\n");
+        props("persist.eg.ar_hud", "1");
+        LaneLogger.resetLaneDedupe();
+        TurnFormat.resetTrapForTest();
+        TurnFormat.setSpeedUnitDirForTest(unitDir);
+        TurnFormat.setArHudFlagForTest(true);
+        TurnFormat.setArSmoothFlagForTest(false);
+        TurnFormat.resetTravelForTest();
+        long t = 300000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onVehicleSpeed(54, true);
+
+        // An exact app: its metres aren't the 0.1 mi steps it displays
+        TurnFormat.onStatus(0);
+        TurnFormat.onStatus(1);
+        assertTrue("unknown at the start", TurnFormat.appKindForTest() == TurnFormat.APP_UNKNOWN);
+        TurnFormat.onNextTurn(4, 2, -1);
+        TurnFormat.onNextTurnDistance(617, 400, 5);
+        assertTrue("one exact reading: not decided", TurnFormat.appKindForTest() == TurnFormat.APP_UNKNOWN);
+        TurnFormat.onNextTurnDistance(617, 400, 5);
+        assertTrue("the same value again doesn't count", TurnFormat.appKindForTest() == TurnFormat.APP_UNKNOWN);
+        TurnFormat.onNextTurnDistance(600, 400, 5);
+        assertTrue("two exact readings: exact", TurnFormat.appKindForTest() == TurnFormat.APP_EXACT);
+        TurnFormat.onNextTurnDistance(483, 300, 5);
+        TurnFormat.onNextTurnDistance(322, 200, 5);
+        assertTrue("exact stays exact for the guidance", TurnFormat.appKindForTest() == TurnFormat.APP_EXACT);
+        assertTrue("exact: not in steps", !TurnFormat.appInSteps());
+        TurnFormat.onNextTurnDistance(8, 25000, 6);
+        TurnFormat.onNextTurn(5, 2, -1);
+        TurnFormat.onNextTurnDistance(8, 25000, 6);
+        assertTrue("exact: the last turn's distance first is no placeholder", !TurnFormat.placeholderForTest());
+        TurnFormat.onNextTurn(4, 1, -1);
+        TurnFormat.onNextTurnDistance(0, 0, 1);
+        assertTrue("exact: 0 m first is no placeholder", !TurnFormat.placeholderForTest());
+
+        // An exact app whose readings land on its display value twice: in steps until one doesn't
+        TurnFormat.onStatus(0);
+        TurnFormat.onStatus(1);
+        TurnFormat.onNextTurn(4, 2, -1);
+        TurnFormat.onNextTurnDistance(644, 400, 5);
+        TurnFormat.onNextTurnDistance(483, 300, 5);
+        assertTrue("two display values by chance: in steps", TurnFormat.appInSteps());
+        TurnFormat.onNextTurnDistance(470, 300, 5);
+        assertTrue("then one that isn't: no longer", !TurnFormat.appInSteps());
+        TurnFormat.onNextTurnDistance(455, 300, 5);
+        assertTrue("and a second: exact", TurnFormat.appKindForTest() == TurnFormat.APP_EXACT);
+
+        // An exact app whose first reading lands on its display value: not in steps on one reading
+        TurnFormat.onStatus(0);
+        TurnFormat.onStatus(1);
+        TurnFormat.onNextTurn(4, 2, -1);
+        TurnFormat.onNextTurnDistance(644, 400, 5);
+        assertTrue("one display-value reading: not decided", TurnFormat.appKindForTest() == TurnFormat.APP_UNKNOWN);
+        TurnFormat.onNextTurnDistance(612, 400, 5);
+        TurnFormat.onNextTurnDistance(590, 400, 5);
+        assertTrue("then two exact: exact", TurnFormat.appKindForTest() == TurnFormat.APP_EXACT);
+
+        // An app in steps: its metres are the tenths it displays
+        TurnFormat.onStatus(0);
+        TurnFormat.onStatus(1);
+        assertTrue("a new guidance starts unknown", TurnFormat.appKindForTest() == TurnFormat.APP_UNKNOWN);
+        TurnFormat.onNextTurn(4, 2, -1);
+        TurnFormat.onNextTurnDistance(483, 300, 4);
+        TurnFormat.onNextTurnDistance(483, 300, 4);
+        assertTrue("one display value, twice: not decided", TurnFormat.appKindForTest() == TurnFormat.APP_UNKNOWN);
+        TurnFormat.onNextTurnDistance(484, 301, 4);
+        assertTrue("a value off the display's step doesn't count", TurnFormat.appKindForTest() == TurnFormat.APP_UNKNOWN);
+        t += 1000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onNextTurnDistance(322, 200, 4);
+        assertTrue("two display values: in steps", TurnFormat.appInSteps());
+        TurnFormat.onNextTurnDistance(15, 50000, 6);
+        TurnFormat.onNextTurnDistance(8, 25000, 6);
+        // the next maneuver with the last turn's 8 m: a placeholder until a real distance
+        TurnFormat.onNextTurn(19, 3, -1);
+        TurnFormat.onNextTurnDistance(8, 25000, 6);
+        assertTrue("steps: the last turn's near distance first is a placeholder", TurnFormat.placeholderForTest());
+        assertTrue("steps: the frame waits", TurnFormat.isHoldPending());
+        TurnFormat.onNextTurnDistance(8, 25000, 6);
+        assertTrue("the same again: still", TurnFormat.placeholderForTest());
+        TurnFormat.onNextTurnDistance(966, 600, 4);
+        assertTrue("a real distance ends it", !TurnFormat.placeholderForTest());
+        assertTrue("and goes at once: its jump up is no next maneuver's distance", !TurnFormat.isHoldPending());
+        // a new maneuver whose first distance in tenths equals the last, far one: real
+        TurnFormat.onNextTurnDistance(322, 200, 4);
+        TurnFormat.onNextTurn(4, 1, -1);
+        TurnFormat.onNextTurnDistance(322, 200, 4);
+        assertTrue("steps: a far distance repeated at a new maneuver is real", !TurnFormat.placeholderForTest());
+        // 0 m in the middle of a maneuver, from farther than the car went: a placeholder
+        t += 1000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onNextTurnDistance(0, 0, 1);
+        assertTrue("steps: 0 m from 322 m a second before is a placeholder", TurnFormat.placeholderForTest());
+        t += 1000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onNextTurnDistance(322, 200, 4);
+        assertTrue("the distance back ends it", !TurnFormat.placeholderForTest());
+        assertTrue("but mid-maneuver it may be the next maneuver's: it waits", TurnFormat.isHoldPending());
+        TurnFormat.onNextTurn(4, 1, -1);
+        assertTrue("until the maneuver comes", !TurnFormat.isHoldPending());
+        // a jump up with no placeholder before it: the next maneuver's distance first, held
+        TurnFormat.onNextTurnDistance(1127, 700, 4);
+        assertTrue("a jump up without a placeholder waits for its maneuver", TurnFormat.isHoldPending());
+        TurnFormat.onNextTurn(4, 1, -1);
+        assertTrue("which ends it", !TurnFormat.isHoldPending());
+        // a turn reached: 8 m then 0 m is real
+        TurnFormat.onNextTurnDistance(15, 50000, 6);
+        TurnFormat.onNextTurnDistance(8, 25000, 6);
+        t += 1000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onNextTurnDistance(0, 0, 6);
+        assertTrue("steps: 8 m then 0 m at the turn is real", !TurnFormat.placeholderForTest());
+        // a new maneuver at 0 m: a placeholder, released after PLACEHOLDER_HOLD_MAX_MS
+        TurnFormat.onNextTurn(4, 2, -1);
+        TurnFormat.onNextTurnDistance(0, 0, 6);
+        assertTrue("steps: 0 m first is a placeholder", TurnFormat.placeholderForTest());
+        TurnFormat.formatTBT(13, 0, 90.0f, 10.0f, 3, 10);
+        assertTrue("held as a placeholder", "placeholder".equals(TurnFormat.getHoldForTest()));
+        t += TurnFormat.PLACEHOLDER_HOLD_MAX_MS + 100L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.formatTBT(13, 0, 90.0f, 10.0f, 3, 10);
+        assertTrue("after the hold's limit the frame goes", TurnFormat.getHoldForTest() == null);
+        assertTrue("and the box no longer waits", !TurnFormat.isHoldPending());
+
+        TurnFormat.onStatus(0);
+        TurnFormat.setMockNowForTest(null);
+        TurnFormat.resetTravelForTest();
+        TurnFormat.setSpeedUnitDirForTest(new java.io.File("/proc/evergreen-speed-unit-cannot-write"));
+        LaneLogger.resetLaneDedupe();
+        props();
+        System.out.println("PASS: the app's kind from its metres; a step app's placeholders held.");
     }
 
 
@@ -399,6 +778,84 @@ public class LaneLoggerTest {
         LaneLogger.setInSessionForTest(null);
     }
 
+
+    /** A length-delimited protobuf field: its tag, length and bytes. */
+    private static byte[] pbField(int fn, byte[] payload) {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        int tag = (fn << 3) | 2;
+        for (int v : new int[]{tag, payload.length}) {
+            while (v >= 0x80) {
+                out.write((v & 0x7f) | 0x80);
+                v >>>= 7;
+            }
+            out.write(v);
+        }
+        out.write(payload, 0, payload.length);
+        return out.toByteArray();
+    }
+
+    private static byte[] cat(byte[]... parts) {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        for (byte[] b : parts) out.write(b, 0, b.length);
+        return out.toByteArray();
+    }
+
+    /** A step block (field 1, the step) with a road name (2: 1), an instruction (4: 1) and an optional maneuver (1). */
+    private static String stepDump(String road, String cue, byte[] maneuver) throws Exception {
+        byte[] step = cat(maneuver == null ? new byte[0] : pbField(1, maneuver),
+                road == null ? new byte[0] : pbField(2, pbField(1, road.getBytes("UTF-8"))),
+                cue == null ? new byte[0] : pbField(4, pbField(1, cue.getBytes("UTF-8"))));
+        byte[] state = pbField(1, step);
+        return "S " + state.length + " " + LaneLogger.bytesToHex(state, 0, state.length);
+    }
+
+    /**
+     * The road-name line with the road name first: a turn whose text is the step block's instruction
+     * gets NameLines.roadFirst of it and the step's road name; another text, a turn of another kind and
+     * a turn after the route ends are left alone; a roundabout with a blank instruction gets its road
+     * name after the exit number.
+     */
+    private static void testStepTextRoadFirst() throws Exception {
+        TurnFormat.onStatus(0);
+        TurnFormat.onStatus(1);
+        String instr = "I-90 W Halvering / Lakeview";
+        LaneLogger.onNavDump(stepDump("I-90 W", instr, null));
+        assertEquals("the step's instruction: road first", "I-90 W\nHalvering / Lakeview", TurnFormat.formatRoadName(instr, 7, -1, -1));
+        assertEquals("another text: as given", "Pellmoor St", TurnFormat.formatRoadName("Pellmoor St", 7, -1, -1));
+        assertEquals("not a turn event (32): as given", instr, TurnFormat.formatRoadName(instr, 32, -1, -1));
+        String waze = "41 WEST   Dunmarrow\nHalvering / Lakeview";
+        LaneLogger.onNavDump(stepDump("41 WEST   Dunmarrow", waze, null));
+        assertEquals("road, break, destinations: unchanged", waze, TurnFormat.formatRoadName(waze, 8, -1, -1));
+        LaneLogger.onNavDump(stepDump(null, "Turn right", null));
+        assertEquals("no road name: the instruction", "Turn right", TurnFormat.formatRoadName("Turn right", 4, -1, -1));
+        // A roundabout (type 34, exit 2) whose instruction is blank and road set
+        byte[] roundabout = {0x08, 0x22, 0x10, 0x02};
+        LaneLogger.onNavDump(stepDump("Lakeview, Halvering", "    ", roundabout));
+        assertEquals("roundabout, blank instruction: exit number, then the road name", "Exit 2 · Lakeview, Halvering",
+                TurnFormat.formatRoadName("    ", 13, -1, 2));
+        // The cluster's line: one line too wide is broken onto two where line 1 is longest and fits
+        assertEquals("roundabout, the cluster's line: at the exit's number, line 2 fitting", "Exit 2\nLakeview, Halvering",
+                NameProbe.road(null, "Exit 2 · Lakeview, Halvering"));
+        // A roundabout's instruction with its road name and more: one line (the exit number goes in front); the
+        // cluster's line breaks at the road name's end, the step's, the HUD's stays one line
+        String rbCue = "Pellmoor St toward Halvering";
+        LaneLogger.onNavDump(stepDump("Pellmoor St", rbCue, roundabout));
+        String rbLine = TurnFormat.formatRoadName(rbCue, 13, -1, 2);
+        assertEquals("roundabout with its road name: one line, as before", "Exit 2 · Pellmoor St toward Halvering", rbLine);
+        assertEquals("... the step's road name kept for the cluster's line", "Pellmoor St", TurnFormat.stepRoadIn(rbLine));
+        assertEquals("... the cluster's line breaks at its end", "Exit 2 · Pellmoor St\ntoward Halvering", NameProbe.road(null, rbLine));
+        assertEquals("... the HUD's as before", NameLines.forHud(rbLine), NameProbe.hud(rbLine));
+        assertEquals("another line: no road name", null, TurnFormat.stepRoadIn("Exit 2 · Pellmoor St"));
+        String other = "Exit 2 · Pellmoor St toward Halvering";
+        TurnFormat.formatRoadName("Turn right", 4, -1, -1);
+        assertEquals("a text not the step's: no road name", null, TurnFormat.stepRoadIn("Turn right"));
+        assertEquals("... the cluster's line breaks at the join", "Exit 2\nPellmoor St toward Halvering", NameProbe.road(null, other));
+        LaneLogger.onNavDump(stepDump("I-90 W", instr, null));
+        TurnFormat.onStatus(0);
+        assertEquals("after the route ends: as given", instr, TurnFormat.formatRoadName(instr, 7, -1, -1));
+        assertEquals("after the route ends: no road name", null, TurnFormat.stepRoadIn(instr));
+        LaneLogger.onNavDump("S 6 " + "0a04" + "1a020a00");
+    }
 
     private static void testDensity() throws Exception {
         props("persist.eg.aa_dpi", "200");

@@ -2,10 +2,12 @@
 """Apply Evergreen's HUD / turn-by-turn smali edits to a base smali tree.
 
 usage: patch_hud_smali.py gpm|navi <base tree> <classes smali> <out tree>
+       patch_hud_smali.py check-names <GPM tree>   (only the check of the names sent;
+                                                    run on the EV tree, built from ours)
 
-  gpm   HKMC_GPM (Android Auto): roundabout icons, no
+  gpm   HKMC_GPM (Android Auto): AR HUD turn format, roundabout icons, no
         spinner (type 65) fallback, ahead icons with angle,
-        the connection timing behind
+        smooth distance, the connection timing behind
         persist.eg.aa_link (AaLink: for wireless sessions an 8 s ping
         timeout and a 1 s wait before a reconnect after a connection
         error, up to 6 unacknowledged video frames), music back after a
@@ -259,7 +261,18 @@ GPM_EDITS = [
     move-result p3
 """),
     ]),
-    # Day/night (b/l) goes through LaneLogger.nightFor.
+    # Car vehicle speed (b/i) feeds TurnFormat's smooth distance countdown; day/night
+    # (b/l) goes through LaneLogger.nightFor.
+    ("com/google/android/projection/sink/b/i.smali", [
+        ins_after(".method public final onVehicleSpeedChanged(I)V",
+"""\
+    move-result v0
+""",
+"""\
+
+    invoke-static {p1, v0}, Lcom/google/android/projection/sink/navigation/TurnFormat;->onVehicleSpeed(IZ)V
+"""),
+    ]),
     ("com/google/android/projection/sink/b/l.smali", [
         ins_before(".method public final setNightMode(I)V",
 """\
@@ -274,6 +287,35 @@ GPM_EDITS = [
 
     iput-boolean v0, p0, Lcom/google/android/projection/sink/b/l;->nZ:Z
 
+"""),
+    ]),
+    # The cluster handler: on the arrival message (6), the street name and
+    # the speed-camera line are sent with the destination's type, as for a turn.
+    ("com/google/android/projection/sink/navigation/a.smali", [
+        # The arrival message (6): with ar_hud, the destination's street line too
+        # (updateTPCrossroadName with mRoad), as for a turn; then the base's own
+        # (the destination's flag from access$1200, then the turn info). v0 holds
+        # the manager, as the base's next call needs it.
+        ins_after(".method public final handleMessage(Landroid/os/Message;)V",
+"""\
+    :pswitch_bc
+    iget-object v0, p0, Lcom/google/android/projection/sink/navigation/a;->ei:Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;
+""",
+"""\
+
+    invoke-static {}, Lcom/google/android/projection/sink/navigation/TurnFormat;->isArHudEnabled()Z
+
+    move-result v1
+
+    if-eqz v1, :cond_arrival_road
+
+    invoke-static {v0}, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->access$200(Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;)Ljava/lang/String;
+
+    move-result-object v1
+
+    invoke-static {v0, v1}, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->access$600(Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;Ljava/lang/String;)V
+
+    :cond_arrival_road
 """),
     ]),
     # The turn-by-turn manager.
@@ -338,14 +380,36 @@ GPM_EDITS = [
     return v0
 .end method
 """),
-        # End of guidance: reset roundabout memory.
+        # GPM's own HUD distance (updateTBTSubInfo2C), noted by LaneLogger so that
+        # sendHudDistIfChanged sends only a distance that differs from it (also in sendHudDist).
+        ins_before(".method private clearHudExtras()V",
+"""\
+    invoke-virtual/range {v0 .. v9}, Lcom/hkmc/cluster/NavigationCluster;->updateTBTSubInfo2C(IIIIIIIII)V
+""",
+"""\
+    invoke-static/range {v1 .. v9}, Lcom/google/android/projection/sink/navigation/LaneLogger;->logClusterTbtSubInfo2C(IIIIIIIII)V
+
+"""),
+        # End of guidance: reset lane dedupe, roundabout memory and smoothing.
         ins_after(".method private releaseGuidance()V",
 """\
     .registers 12
 """,
 """\
 
+    invoke-static {}, Lcom/google/android/projection/sink/navigation/LaneLogger;->resetLaneDedupe()V
+
     invoke-static {}, Lcom/google/android/projection/sink/navigation/TurnFormat;->resetRoundabout()V
+
+    invoke-static {}, Lcom/google/android/projection/sink/navigation/TurnFormat;->cancelSmooth()V
+"""),
+        ins_after(".method private releaseGuidance()V",
+"""\
+    if-eqz v0, :cond_2c
+""",
+"""\
+
+    invoke-static {v0}, Lcom/google/android/projection/sink/navigation/TurnFormat;->clearTrap(Lcom/hkmc/cluster/NavigationCluster;)V
 """),
         # GPM's list picker (leafiaAheadType: the main card's code, the loading ring
         # where it has none) is replaced by ours, which has a card for every row; its exit
@@ -384,6 +448,17 @@ GPM_EDITS = [
     move-result v0
 
 """),
+        # The turn list's names, at most two lines (NameLines), as every name GPM sends.
+        ins_before(".method private sendClusterAhead(I)V",
+"""\
+    iput-object v13, v12, Lcom/hkmc/cluster/NavigationCluster$TurnList;->name:Ljava/lang/String;
+""",
+"""\
+    invoke-static {v13}, Lcom/google/android/projection/sink/navigation/NameLines;->atMostTwo(Ljava/lang/String;)Ljava/lang/String;
+
+    move-result-object v13
+
+"""),
         replace(".method private sendClusterAhead(I)V",
 """\
     invoke-direct {p0, v2, v5, v1}, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->leafiaAheadType(III)I
@@ -401,8 +476,47 @@ GPM_EDITS = [
     invoke-direct {p0, v2, v5, v7, v8}, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->aheadType(IIII)I
 
 """),
+        # The HUD distance reads shownDisplay once atomically so distance and unit never tear.
+        ins_after(".method private sendHudDist()V",
+"""\
+    :cond_15
+""",
+"""\
+
+    invoke-static {v1, v4}, Lcom/google/android/projection/sink/navigation/TurnFormat;->shownDisplay(FI)[F
+
+    move-result-object v2
+
+    const/4 v3, 0x0
+
+    aget v1, v2, v3
+
+    const/4 v3, 0x1
+
+    aget v3, v2, v3
+
+    float-to-int v4, v3
+"""),
+        ins_before(".method private sendHudDist()V",
+"""\
+    invoke-virtual/range {v0 .. v9}, Lcom/hkmc/cluster/NavigationCluster;->updateTBTSubInfo2C(IIIIIIIII)V
+""",
+"""\
+    invoke-static/range {v1 .. v9}, Lcom/google/android/projection/sink/navigation/LaneLogger;->logClusterTbtSubInfo2C(IIIIIIIII)V
+
+"""),
+        ins_after(".method private sendHudList()V",
+"""\
+    :cond_c
+""",
+"""\
+    invoke-static {v1}, Lcom/google/android/projection/sink/navigation/TurnFormat;->hudType(I)I
+
+    move-result v1
+
+"""),
         # The turns-ahead maneuver's angle and exit number go to aheadType too. v1 holds
-        # the current turn type until the frame is built, so the array index
+        # the current turn type (from hudType) until the frame is built, so the array index
         # uses v6 and the exit v7, which sendHudList sets later before reading them.
         replace(".method private sendHudList()V",
 """\
@@ -425,7 +539,8 @@ GPM_EDITS = [
 """),
         # The destination: the arrival message (6) and a DESTINATION turn both
         # go to setDestinationDisplayType (the flag on its side of the road,
-        # 113/114, or 112) instead of the base's plain type 3.
+        # 113/114, or 112) instead of the base's plain type 3, with the
+        # street name and the speed-camera line refreshed as for a turn.
         replace(".method static synthetic access$1200(Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;)V",
 """\
     const/4 v0, 0x3
@@ -481,6 +596,19 @@ GPM_EDITS = [
     if-ne v2, v1, :cond_1f
 
     const/16 v0, 0x75
+"""),
+        # The trip's second stop on the way gets the car's "2" flag (118-120) in place of
+        # the "1" (115-117), when the phone's list of destinations shows the first one
+        # passed (TurnFormat.stopFlag; any other type goes through unchanged).
+        ins_before(".method private setDestinationDisplayType()V",
+"""\
+    iput v0, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mDisplayType:I
+""",
+"""\
+    invoke-static {v0}, Lcom/google/android/projection/sink/navigation/TurnFormat;->stopFlag(I)I
+
+    move-result v0
+
 """),
         # A fork with no side shows the fork icon (0xac), then goes on as the
         # base's own sideless fork does (the direction set at :goto_77). The base
@@ -578,16 +706,73 @@ GPM_EDITS = [
     const/16 v2, 0x41
 
 """),
-        # The turn frame goes to the cluster through TurnFormat.sendTBT.
+        # Hold the turn display while "Recalculating..." is shown; TurnFormat
+        # rewrites the turn info (AR HUD format, smooth distance) before it is
+        # sent.
+        ins_before(".method private updateTBTInfo()V",
+"""\
+    invoke-direct {p0}, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->claimCluster()V
+""",
+"""\
+    invoke-static {}, Lcom/google/android/projection/sink/navigation/TurnFormat;->isRecalculatingShown()Z
+
+    move-result v0
+
+    if-eqz v0, :cond_skip_recalc
+
+    return-void
+
+    :cond_skip_recalc
+"""),
         replace(".method private updateTBTInfo()V",
 """\
     invoke-virtual/range {v0 .. v9}, Lcom/hkmc/cluster/NavigationCluster;->updateTBTInfo(IIFFIIIII)V
 """,
 """\
+    invoke-static/range {v1 .. v9}, Lcom/google/android/projection/sink/navigation/TurnFormat;->formatTBT(IIFFIIIII)V
+
+    invoke-static {}, Lcom/google/android/projection/sink/navigation/TurnFormat;->getTbtDisplayType()I
+
+    move-result v1
+
+    invoke-static {}, Lcom/google/android/projection/sink/navigation/TurnFormat;->getTbtSideStreet()I
+
+    move-result v2
+
+    invoke-static {}, Lcom/google/android/projection/sink/navigation/TurnFormat;->getTbtDirection()F
+
+    move-result v3
+
+    invoke-static {}, Lcom/google/android/projection/sink/navigation/TurnFormat;->getTbtDistance()F
+
+    move-result v4
+
+    invoke-static {}, Lcom/google/android/projection/sink/navigation/TurnFormat;->getTbtScale()I
+
+    move-result v7
+
+    invoke-static {}, Lcom/google/android/projection/sink/navigation/TurnFormat;->getTbtBar()I
+
+    move-result v8
+
+    invoke-static {}, Lcom/google/android/projection/sink/navigation/TurnFormat;->getTbtBarErr()I
+
+    move-result v9
+
+    invoke-static {}, Lcom/google/android/projection/sink/navigation/TurnFormat;->getTbtCombi()I
+
+    move-result v6
+
     invoke-static/range {v0 .. v9}, Lcom/google/android/projection/sink/navigation/TurnFormat;->sendTBT(Lcom/hkmc/cluster/NavigationCluster;IIFFIIIII)V
+
+    invoke-static {}, Lcom/google/android/projection/sink/navigation/TurnFormat;->isHeld()Z
+
+    move-result v0
+
+    if-nez v0, :cond_ea
 """),
         # Teardown (also stop below): stop the car lanes receiver and clear any
-        # maneuver state left for the cluster.
+        # bar and maneuver state left for the cluster.
         ins_after(".method public destroy()V",
 """\
     .registers 3
@@ -600,8 +785,8 @@ GPM_EDITS = [
 
     invoke-static {v0}, Lcom/google/android/projection/sink/navigation/TurnFormat;->onDisconnect(Lcom/hkmc/cluster/NavigationCluster;)V
 """),
-        # Each maneuver is handed to TurnFormat (roundabout memory); NAVDUMP to
-        # LaneLogger.onNavDump.
+        # Each maneuver is handed to TurnFormat (roundabout memory, AR
+        # window); NAVDUMP to LaneLogger.onNavDump.
         ins_after(".method public onNextTurn(Ljava/lang/String;IIII)V",
 """\
     invoke-static {v0, p1}, Landroid/util/Log;->d(Ljava/lang/String;Ljava/lang/String;)I
@@ -618,7 +803,27 @@ GPM_EDITS = [
     invoke-static {p3, p2, p4, p5}, Lcom/google/android/projection/sink/navigation/TurnFormat;->onNextTurn(IIII)V
 
 """),
-        # Status: TurnFormat tracks it.
+        ins_before(".method public onNextTurn(Ljava/lang/String;IIII)V",
+"""\
+    iput-object p1, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mRoad:Ljava/lang/String;
+""",
+"""\
+    invoke-static {p1, p3, p4, p5}, Lcom/google/android/projection/sink/navigation/TurnFormat;->formatRoadName(Ljava/lang/String;III)Ljava/lang/String;
+
+    move-result-object p1
+
+"""),
+        # Distance: handed to TurnFormat (smoothing).
+        ins_after(".method public onNextTurnDistance(III)V",
+"""\
+    .registers 6
+""",
+"""\
+
+    invoke-static {p1, p2, p3}, Lcom/google/android/projection/sink/navigation/TurnFormat;->onNextTurnDistance(III)V
+"""),
+        # Status: TurnFormat tracks it and shows "Recalculating..."
+        # on a reroute.
         ins_after(".method public onStatus(I)V",
 """\
     .registers 4
@@ -626,6 +831,12 @@ GPM_EDITS = [
 """\
 
     invoke-static {p1}, Lcom/google/android/projection/sink/navigation/TurnFormat;->onStatus(I)V
+
+    iget-object v0, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mClusterHandler:Lcom/google/android/projection/sink/navigation/a;
+
+    iget-object v1, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mClusterService:Lcom/hkmc/cluster/NavigationCluster;
+
+    invoke-static {v0, v1, p0, p1}, Lcom/google/android/projection/sink/navigation/TurnFormat;->handleStatusReroute(Landroid/os/Handler;Lcom/hkmc/cluster/NavigationCluster;Ljava/lang/Object;I)V
 """),
         # onNextTurn(event=32) is the only writer of mEstPoint (1 for a stop on the
         # way, 0 for the destination). onTrip always packs est=0 with bit 0x800 set
@@ -680,14 +891,62 @@ GPM_EDITS = [
 
     invoke-static {v0}, Lcom/google/android/projection/sink/navigation/TurnFormat;->onDisconnect(Lcom/hkmc/cluster/NavigationCluster;)V
 """),
+        # The road name for the cluster and the HUD list and the destination name go through
+        # NameProbe's hooks, which give them back through NameLines.
+        ins_after(".method private updateTPCrossroadName(Ljava/lang/String;)V",
+"""\
+    .registers 4
+""",
+"""\
+
+    invoke-static {p0, p1}, Lcom/google/android/projection/sink/navigation/NameProbe;->road(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
+
+    move-result-object p1
+"""),
+        ins_after(".method private updateTPFlexibleDestinationName(Ljava/lang/String;)V",
+"""\
+    .registers 4
+""",
+"""\
+
+    invoke-static {p0, p1}, Lcom/google/android/projection/sink/navigation/NameProbe;->dest(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
+
+    move-result-object p1
+"""),
+        ins_before(".method private sendDestName()V",
+"""\
+    iput-object v0, v2, Lcom/hkmc/cluster/NavigationCluster$DestinationName;->name:Ljava/lang/String;
+""",
+"""\
+    invoke-static {p0, v0}, Lcom/google/android/projection/sink/navigation/NameProbe;->dest(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
+
+    move-result-object v0
+
+"""),
+        ins_after(".method private sendHudList()V",
+"""\
+    iget-object v3, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mRoad:Ljava/lang/String;
+
+    if-nez v3, :cond_36
+
+    const-string v3, ""
+
+    :cond_36
+""",
+"""\
+    invoke-static {v3}, Lcom/google/android/projection/sink/navigation/NameProbe;->hud(Ljava/lang/String;)Ljava/lang/String;
+
+    move-result-object v3
+
+"""),
     ]),
 ]
 
 
 NAVI_EDITS = [
     ("com/mnsoft/navi/d/a.smali", [
-        # sendClusterData's frames, at its start: the compass kept and a route's end
-        # noticed, for the compass resend.
+        # sendClusterData's trap frames (speed limit) go to GPM, which sends
+        # them back with its distance bar.
         ins_after(".method public static sendClusterData(I[I[D[Ljava/lang/String;[B)V",
 """\
     .registers 18
@@ -714,7 +973,7 @@ NAVI_EDITS = [
 # Each app's edits, and the classes of ours they may call (smali descriptors).
 APPS = {
     "gpm": (GPM_EDITS, (GPM_PKG + "LaneLogger;", GPM_PKG + "TurnFormat;", GPM_PKG + "MediaResume;",
-                        GPM_PKG + "ConnectivityKey;", GPM_PKG + "AaLink;")),
+                        GPM_PKG + "ConnectivityKey;", GPM_PKG + "AaLink;", GPM_PKG + "NameProbe;", GPM_PKG + "NameLines;")),
     "navi": (NAVI_EDITS, (NAVI_PKG + "LaneLogger;",)),
 }
 
@@ -891,7 +1150,80 @@ def check_reflected(out, app):
                          + "\n  ".join(sorted(missing)))
 
 
+# Text the cluster and the HUD show: the String fields GPM writes into the cluster's frames, and
+# the HUD list's bytes. Each comes straight out of NameLines (itself, or NameProbe's hooks, which
+# end in it), so no name has more than two lines; the turn list's exit number is not a name.
+NAME_GUARDS = tuple(GPM_PKG + g for g in (
+    "NameLines;->atMostTwo(Ljava/lang/String;)Ljava/lang/String;",
+    "NameProbe;->road(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;",
+    "NameProbe;->dest(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;",
+    "NameProbe;->hud(Ljava/lang/String;)Ljava/lang/String;"))
+NOT_NAMES = ("Lcom/hkmc/cluster/NavigationCluster$TurnList;->exitNumber:Ljava/lang/String;",)
+CLUSTER_TEXT = re.compile(r"^ *iput-object ([vp]\d+), [vp]\d+, (Lcom/hkmc/cluster/[\w/$]+;->\w+:Ljava/lang/String;)$", re.M)
+HUD_BYTES = re.compile(r"^ *invoke-virtual \{([vp]\d+), [vp]\d+\}, Ljava/lang/String;->getBytes\(Ljava/lang/String;\)\[B$", re.M)
+# The road name, the destination name (two senders), the turn list's names, the HUD list.
+NAME_SENDS = 5
+READS_ONLY = ("if-", "iput", "sput", "aput", "invoke", "return", "throw", "monitor-", "fill-array-data",
+              "packed-switch", "sparse-switch", "check-cast")
+
+
+def name_source(lines, i, reg):
+    """The instruction that last set reg before line i (scanning back in the method), and the one
+    before it: (insn, previous insn), or None."""
+    for j in range(i - 1, -1, -1):
+        insn = lines[j].strip()
+        if insn.startswith(".method "):
+            return None
+        if not insn or insn.startswith((".", ":", "#")):
+            continue
+        op, _, args = insn.partition(" ")
+        if op.startswith(READS_ONLY) or args.split(",")[0].strip() != reg:
+            continue
+        for k in range(j - 1, -1, -1):
+            prev = lines[k].strip()
+            if prev and not prev.startswith((".", ":", "#")):
+                return insn, prev
+        return insn, ""
+    return None
+
+
+def check_names(out):
+    """Every name GPM sends to the cluster or the HUD comes out of NameLines, and there are
+    NAME_SENDS of them: a new text path stops the build until it is guarded and counted."""
+    sends, bad = 0, []
+    for smali in sorted(out.rglob("*.smali")):
+        text = smali.read_text(errors="replace")
+        if "Lcom/hkmc/cluster/" not in text:
+            continue
+        lines = text.splitlines()
+        starts = {}
+        pos = 0
+        for n, line in enumerate(lines):
+            starts[pos] = n
+            pos += len(line) + 1
+        found = [(m, m.group(2)) for m in CLUSTER_TEXT.finditer(text) if m.group(2) not in NOT_NAMES]
+        if "Lcom/hkmc/cluster/NavigationCluster;->updateTPTurnListNew" in text:
+            found += [(m, "the HUD list's bytes") for m in HUD_BYTES.finditer(text)]
+        for m, what in found:
+            i = starts[text.rfind("\n", 0, m.start()) + 1]
+            src = name_source(lines, i, m.group(1))
+            ok = (src is not None and src[0] == "move-result-object " + m.group(1)
+                  and src[1].startswith("invoke-static ") and src[1].endswith(NAME_GUARDS))
+            sends += 1
+            if not ok:
+                bad.append(f"{smali.relative_to(out)}:{i + 1} {what}")
+    if bad:
+        raise SystemExit("FATAL: names sent without NameLines (at most two lines):\n  " + "\n  ".join(bad))
+    if sends != NAME_SENDS:
+        raise SystemExit(f"FATAL: {sends} name sends to the cluster and the HUD, NAME_SENDS is {NAME_SENDS}: "
+                         "guard and count a new one")
+    print(f"names: {sends} sends, each through NameLines")
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "check-names":
+        check_names(Path(sys.argv[2]).resolve())
+        return 0
     if len(sys.argv) != 5 or sys.argv[1] not in APPS:
         raise SystemExit(__doc__)
     edit_sets, markers = APPS[sys.argv[1]]
@@ -923,6 +1255,8 @@ def main():
     check_removed_methods(base, out, edit_sets)
     check_app_calls(out, classes)
     check_reflected(out, sys.argv[1])
+    if sys.argv[1] == "gpm":
+        check_names(out)
     return 0
 
 

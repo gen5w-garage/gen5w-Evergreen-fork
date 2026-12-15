@@ -1,14 +1,19 @@
 #!/bin/sh
 # Host tests for TurnFormat (roundabout icons by angle and their memory, the
-# no-spinner fallback and forks),
-# LaneLogger (the density override),
+# no-spinner fallback, the AR HUD format and forks, and smooth distance),
+# LaneLogger (switches, the density override),
 # MediaResume (when a press of MEDIA_PLAY follows a dropped session),
-# TbtReplayTest (virtual-time roundabout replay),
+# TbtReplayTest (virtual-time countdown replay),
 # ConnectivityKey (when the custom key's pop-over is closed), AaLink (the
-# connection timing: GPM's own values unless persist.eg.aa_link is 1), and
-# SwitchesOffReplayTest (recorded drives in test/fixtures replayed through TurnFormat
-# and LaneLogger by DriveReplayTest's harness, with every switch unset: GPM's own
-# frames, nothing of ours). Runs on the
+# connection timing: GPM's own values unless persist.eg.aa_link is 1), NameProbe
+# (the names GPM sends; NameLines, at most
+# two lines in every name), and DriveReplayTest
+# (recorded drives in test/fixtures replayed through TurnFormat and LaneLogger:
+# the turn display), ClusterBudgetTest (the sends to
+# the cluster through those drives, by kind, against the build before the lane box
+# sequence, and no repeats but keep-alives), SwitchesOffReplayTest (those drives
+# with every switch unset: GPM's own frames, nothing of ours) and PerfBudgetTest (allocation
+# of the bar). Runs on the
 # JVM with android-19 plus small android.os shims (test/shim) and the
 # stubs; nothing is written to the repo. Then the smali edits
 # (test/patch_smali_test.py).
@@ -32,15 +37,23 @@ javac -nowarn -d "$OUT" -cp "$AJAR" \
     src/com/google/android/projection/sink/navigation/MediaResume.java \
     src/com/google/android/projection/sink/navigation/ConnectivityKey.java \
     src/com/google/android/projection/sink/navigation/AaLink.java \
+    src/com/google/android/projection/sink/navigation/NameProbe.java \
+    src/com/google/android/projection/sink/navigation/NameLines.java \
     test/TurnFormatTest.java test/LaneLoggerTest.java test/MediaResumeTest.java \
     test/TbtReplayTest.java test/ConnectivityKeyTest.java test/AaLinkTest.java \
     test/DriveReplayTest.java \
-    test/SwitchesOffReplayTest.java
+    test/ClusterBudgetTest.java test/SwitchesOffReplayTest.java test/PerfBudgetTest.java test/NameProbeTest.java
 java -cp "$OUT:$AJAR" TurnFormatTest
 java -cp "$OUT:$AJAR" LaneLoggerTest
 java -cp "$OUT:$AJAR" MediaResumeTest
 java -cp "$OUT:$AJAR" TbtReplayTest
 java -cp "$OUT:$AJAR" com.google.android.projection.sink.navigation.ConnectivityKeyTest
+java -cp "$OUT:$AJAR" com.google.android.projection.sink.navigation.NameProbeTest
 java -cp "$OUT:$AJAR" com.google.android.projection.sink.navigation.AaLinkTest
+java -cp "$OUT:$AJAR" DriveReplayTest test/fixtures
+java -cp "$OUT:$AJAR" ClusterBudgetTest test/fixtures
 java -cp "$OUT:$AJAR" SwitchesOffReplayTest test/fixtures
+# C1 only (no escape analysis or dead-allocation removal): what the code allocates is what is
+# counted, as on the head unit's Dalvik
+java -XX:TieredStopAtLevel=1 -cp "$OUT:$AJAR" PerfBudgetTest
 "${PYTHON:-python3}" test/patch_smali_test.py
