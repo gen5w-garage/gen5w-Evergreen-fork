@@ -17,7 +17,7 @@ javac -source 8 -target 8 \
     -d build/classes \
     src/$PKG/EvModelSender.java src/$PKG/EvModelTemplate.java src/$PKG/EvBatteryCurve.java \
     src/$PKG/EvLogger.java src/$PKG/EvCar.java src/$PKG/EvDriveLog.java src/$PKG/EvRowAgg.java \
-    src/$PKG/NavProto.java src/$PKG/PrecondCore.java src/$PKG/Precond.java \
+    src/$PKG/NavProto.java src/$PKG/PrecondCore.java src/$PKG/NextCharge.java src/$PKG/Precond.java \
     stubs/$PKG/SensorSource.java \
     stubs/com/hkmc/cluster/NavigationCluster.java \
     stubs/com/hkmc/cluster/NavigationClusterListener.java
@@ -33,6 +33,7 @@ javac -source 8 -target 8 \
     build/classes/$PKG/EvDriveLog*.class \
     build/classes/$PKG/EvRowAgg*.class \
     build/classes/$PKG/NavProto*.class \
+    build/classes/$PKG/NextCharge*.class \
     build/classes/$PKG/Precond*.class
 
 baksmali d build/dex/classes.dex -o build/smali

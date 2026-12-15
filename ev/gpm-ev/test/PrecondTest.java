@@ -652,8 +652,69 @@ public final class PrecondTest {
                 e.v.drain().equals("65(30) 66(20)"));
     }
 
+    /** NextCharge: the next destination's charging stop as one text, numbers only. */
+    static void testNextCharge() throws Exception {
+        NextCharge nc = new NextCharge();
+        check("next charge: nothing before a route", "".equals(nc.publish(100, 77400)) || nc.publish(100, 77400) == null);
+        check("next charge: still empty", "".equals(nc.last()));
+        nc.onNavStatus(1);
+        NavProto.Dump trip = NavProto.parse(sMsg(new Object[] {
+            "s1", new int[] {41721, 350000, 613}, "s2", new int[] {61859, 240000, 600}, "end", null}));
+        nc.onDestinations(trip.destinations, trip.cut);
+        check("next charge: no text until the distance arrives", nc.publish(101, 77400) == null && "".equals(nc.last()));
+        nc.onRemaining(NavProto.parse(pMsg(new int[][] {{172786, 6368}})).remaining);
+        String v = nc.publish(102, 77400);
+        check("next charge: the stop's numbers (got " + v + ")",
+                "m=172700;s=6360;kw=350;c=600;p=54;n=2;x=0;u=102".equals(v));
+        check("next charge: fits a property value", v.length() <= 91);
+        nc.onRemaining(NavProto.parse(pMsg(new int[][] {{172760, 6362}})).remaining);
+        check("next charge: nothing a reader would show changed: not written again", nc.publish(103, 77400) == null);
+        nc.onRemaining(NavProto.parse(pMsg(new int[][] {{172690, 6361}})).remaining);
+        check("next charge: 100 m less: written", "m=172600;s=6360;kw=350;c=600;p=54;n=2;x=0;u=104".equals(nc.publish(104, 77400)));
+        check("next charge: unchanged for 29 s: not written", nc.publish(133, 77400) == null);
+        check("next charge: unchanged for 30 s: written again with its time",
+                "m=172600;s=6360;kw=350;c=600;p=54;n=2;x=0;u=134".equals(nc.publish(134, 77400)));
+        nc.onRemaining(NavProto.parse(pMsg(new int[][] {{640, 55}})).remaining);
+        check("next charge: under 1 km in 10 m steps", nc.publish(135, 77400).startsWith("m=640;s=60;"));
+        check("next charge: no known capacity: no percent", nc.publish(165, 0).contains(";p=-1;"));
+        // A list that arrived cut short: the count is a lower bound
+        String full = sMsg(new Object[] {"s1", DC350_STOP, "s2", DC150, "s3", DC150, "end", null});
+        String hex = full.substring(full.indexOf(' ', 2) + 1);
+        NavProto.Dump cut = NavProto.parse("S " + (hex.length() / 2) + " " + hex.substring(0, hex.length() - 20));
+        nc.onDestinations(cut.destinations, cut.cut);
+        nc.onRemaining(NavProto.parse(pMsg(new int[][] {{5000, 300}})).remaining);
+        String c = nc.publish(200, 77400);
+        check("next charge: a cut list says so (got " + c + ")", c != null && c.contains(";x=1;") && c.contains(";n=" + cutStations(cut) + ";"));
+        // The next destination is no charging stop: nothing
+        nc.onDestinations(NavProto.parse(sMsg(new Object[] {"a", null, "b", DC150})).destinations, false);
+        nc.onRemaining(NavProto.parse(pMsg(new int[][] {{5000, 300}})).remaining);
+        check("next charge: a plain next destination: cleared", "".equals(nc.publish(201, 77400)));
+        check("next charge: cleared once", nc.publish(260, 77400) == null);
+        // A Level 2 stop counts: it is what Maps plans
+        nc.onDestinations(NavProto.parse(sMsg(new Object[] {"x", L2_7KW})).destinations, false);
+        nc.onRemaining(NavProto.parse(pMsg(new int[][] {{2000, 240}})).remaining);
+        String l2 = nc.publish(261, 77400);
+        check("next charge: no planned charging time is -1 (got " + l2 + ")", l2 != null && l2.contains(";kw=7;c=-1;"));
+        nc.onNavStatus(0);
+        check("next charge: route ended: cleared", "".equals(nc.publish(262, 77400)));
+        nc.onNavStatus(1);
+        check("next charge: a new route starts empty", nc.publish(263, 77400) == null);
+        nc.onDestinations(trip.destinations, false);
+        nc.onRemaining(NavProto.parse(pMsg(new int[][] {{172786, 6368}})).remaining);
+        check("next charge: shown again", nc.publish(264, 77400) != null);
+        nc.onStop();
+        check("next charge: session end: cleared", "".equals(nc.publish(265, 77400)));
+    }
+
+    static int cutStations(NavProto.Dump d) {
+        int n = 0;
+        for (NavProto.Destination x : d.destinations) if (x.hasStation) n++;
+        return n;
+    }
+
     public static void main(String[] args) throws Exception {
         testNavProto();
+        testNextCharge();
         testRealNonCharger();
         testStartMaintainArrive();
         testRouteEnd();

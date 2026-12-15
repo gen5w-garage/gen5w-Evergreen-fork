@@ -231,6 +231,18 @@ If anything goes wrong: switch off battery conditioning in the car's EV settings
 - Manually added charger stops (Test 1 step 4) weren't captured; (a) a charger destination and (b) Maps-planned stops both carry `.2`.
 - Confirm on a real multi-stop drive that the single 0x8007 entry is the next stop (the EV log records `nav_rem_m` alongside the stops).
 - Exact meaning of station flag 2 / type 3, and whether the BMS uses distance, time or both. Tyler Harvey's Ioniq5_CAN `preconditioning_messages` logs might help.
-- Leafia's NAVDUMP hands over a payload's first 600 bytes only (the library's native hook copies at most that many), with the full length still declared. A route with many charging stops is longer than that: in one captured 907-byte message, 15 destinations fit in the first 600 bytes. `NavProto` takes such an `S`: the destinations that arrived whole count, in order from the first, so the next stop is among them; a `P` is far shorter and is still rejected when cut. Not yet confirmed on a drive.
+- Leafia's NAVDUMP hands over a payload's first 600 bytes only (its text is built in a fixed buffer in the library's native hook), with the full length still declared. A route with about 16 or more charging stops is longer than that (15 destinations fit in a captured message). `NavProto` takes such an `S`: the destinations that arrived whole count, in order from the first, which always includes the next stop; a `P` is far shorter and is still rejected when cut.
 - What "PDK 5.1" corresponds to, and whether 0x8008 is reachable at all.
 - Leafia could drop the NAVDUMP log in a future version. Our patch should keep its own copy of that path or gate on the Leafia md5s, as the EV-model package does.
+
+## The next charging stop for other apps
+
+While a route's next destination is a charging stop, GPM publishes what Maps plans there in the property `debug.eg.chg_next` (not persistent), for a launcher tile or any other reader on the head unit:
+
+`m=<metres left>;s=<seconds left>;kw=<charger power>;c=<planned charging seconds, -1 none>;p=<battery percent on leaving, -1 unknown>;n=<charging stops listed>;x=<1: the list arrived cut short, n is a lower bound>;u=<uptime seconds when written>`
+
+- Numbers only: no name or address leaves GPM.
+- It is the route's first destination, whatever its power, not preconditioning's target (which skips chargers of 50 kW and less).
+- The percent is the stop's departure energy against the capacity the model gave Maps.
+- It is written when a shown value changes (100 m, 10 m under 1 km, a minute, a percent) and again every 30 s, so a reader can treat a `u` much older than that as gone. It is empty without a route, when the next destination is no charging stop, and after the session ends.
+- `NextCharge` holds the logic (pure Java, host-tested in `PrecondTest`); `Precond` feeds it from the same messages as preconditioning.
