@@ -151,6 +151,12 @@ public final class Precond {
                     } catch (Throwable t) {
                         Log.w(TAG, "status failed: " + t);
                     }
+                    try {
+                        sNext.onNavStatus(status);
+                        publishNext();
+                    } catch (Throwable t) {
+                        Log.w(TAG, "next charging stop: status failed: " + t);
+                    }
                 }
             });
         } catch (Throwable t) {
@@ -177,6 +183,12 @@ public final class Precond {
                         scheduleTick();  // keeps going only while cancelling
                     } catch (Throwable t) {
                         Log.w(TAG, "stop failed: " + t);
+                    }
+                    try {
+                        sNext.onStop();
+                        publishNext();
+                    } catch (Throwable t) {
+                        Log.w(TAG, "next charging stop: stop failed: " + t);
                     } finally {
                         done.countDown();
                     }
@@ -260,10 +272,51 @@ public final class Precond {
         if (d == null) {
             return;
         }
-        if (d.kind == 'S') {
-            sCore.onDestinations(d.destinations, n);
-        } else {
-            sCore.onRemaining(d.remaining, n);
+        // Preconditioning first; the next charging stop after it, in its own try, so a failure there
+        // never skips preconditioning's update.
+        try {
+            if (d.kind == 'S') {
+                sCore.onDestinations(d.destinations, n);
+            } else {
+                sCore.onRemaining(d.remaining, n);
+            }
+        } finally {
+            try {
+                if (d.kind == 'S') {
+                    sNext.onDestinations(d.destinations, d.cut);
+                } else {
+                    sNext.onRemaining(d.remaining);
+                }
+                publishNext();
+            } catch (Throwable t) {
+                Log.w(TAG, "next charging stop: " + d.kind + " failed: " + t);
+            }
+        }
+    }
+
+    /** The next charging stop for other apps (NextCharge.PROP); handler thread only. */
+    private static final NextCharge sNext = new NextCharge();
+
+    /** The published text in the turn-by-turn log, when that log is on; the log's class is looked up, as a build without it has none. */
+    private static void logNext(String v) {
+        try {
+            Class.forName("com.google.android.projection.sink.navigation.LaneLogger")
+                    .getMethod("logNextCharge", String.class).invoke(null, v);
+        } catch (Throwable t) {
+            // no log: nothing to do
+        }
+    }
+
+    private static void publishNext() {
+        try {
+            String v = sNext.publish(now() / 1000, EvModelSender.capacityWh());
+            if (v != null) {
+                Class.forName("android.os.SystemProperties")
+                        .getMethod("set", String.class, String.class).invoke(null, NextCharge.PROP, v);
+                logNext(v);
+            }
+        } catch (Throwable t) {
+            // never disturb preconditioning
         }
     }
 

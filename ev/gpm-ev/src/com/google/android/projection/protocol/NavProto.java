@@ -73,11 +73,18 @@ public final class NavProto {
         public final char kind;  // 'S' or 'P'
         public final List<Destination> destinations;
         public final List<Remaining> remaining;
+        /** An S that arrived cut short: destinations holds those before the cut. */
+        public final boolean cut;
 
         Dump(char kind, List<Destination> d, List<Remaining> r) {
+            this(kind, d, r, false);
+        }
+
+        Dump(char kind, List<Destination> d, List<Remaining> r, boolean cut) {
             this.kind = kind;
             this.destinations = d;
             this.remaining = r;
+            this.cut = cut;
         }
     }
 
@@ -119,7 +126,7 @@ public final class NavProto {
             throw new ParseException("length " + b.length + " != " + declared);
         }
         if (kind == 'S') {
-            return new Dump('S', parseNotification(b, cut), null);
+            return new Dump('S', parseNotification(b, cut), null, cut);
         }
         return new Dump('P', null, parseDistances(b));
     }
