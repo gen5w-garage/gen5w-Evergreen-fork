@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Apply the EV smali edits to a copy of the Leafia v1.0.5 GPM smali tree.
 
-Creates build/gpm-smali from private/car-current-leafia105/smali-gpm, installs
+Creates build/gpm-smali from private/car-current-leafia105/smali-gpm (or from
+the tree given as its one argument: src/hud/build.sh passes its GPM tree), installs
 the compiled EvModelSender/EvModelTemplate classes, and edits SensorSource.smali:
 
   1. init(): force fuel types {10 (FUEL_TYPE_ELECTRIC)} and EV connectors
@@ -53,7 +54,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SRC_TREE = ROOT / "private/car-current-leafia105/smali-gpm"
+SRC_TREE = Path(sys.argv[1]) if len(sys.argv) > 1 else (ROOT / "private/car-current-leafia105/smali-gpm")
 NEW_SMALI = ROOT / "gpm-ev/build/smali"
 BUILD_TREE = ROOT / "build/gpm-smali"
 SENSOR_SOURCE = "com/google/android/projection/protocol/SensorSource.smali"

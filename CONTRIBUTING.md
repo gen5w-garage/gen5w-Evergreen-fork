@@ -30,6 +30,7 @@ Security problems go through [SECURITY.md](SECURITY.md), not public issues.
 | `recipes/` | Byte-checked native-library patches applied by `lpatch`. |
 | `tools/lpatch/` | `lpatch`, the small static ARM tool that patches on the head unit. |
 | `src/ev6aac/` | `libev6aac.so`, the AAC/Opus audio converter for wireless CarPlay. |
+| `src/hud/` | Android Auto directions on the cluster and HUD: the GPM and navigation app classes, their smali edits, and the build of the 260903 turn-by-turn and EV GPM deltas. See [notes/hud-build.md](notes/hud-build.md). |
 | `kits/leafia/` | The read-only USB kit: compatibility report, problem summary, and private logs, stock files and keys. |
 | `docs/` | The compatibility website (GitHub Pages). |
 | `tools/` | Builders, the porting tool, and the mock head unit. |
@@ -41,6 +42,7 @@ tools/build-package.sh                       # dist/Evergreen_Wireless_CarPlay_A
 tools/build-kit.sh [quick|standard|port|full]  # dist/leafia-kit*.zip (default: standard)
 tools/lpatch/build.sh                        # lpatch (ARM) and lpatch-host
 src/ev6aac/build.sh                          # libev6aac.so (CLANG=clang-18 for a byte-identical build)
+src/hud/build.sh <stock dir> <work dir>      # the 260903 GPM and navigation deltas (notes/hud-build.md)
 tools/mkmenu.py <stock dir>                  # the Phone Projection menu fix for one car
 ```
 
@@ -55,6 +57,7 @@ tools/mkrecipe.py <id> /system/lib/libX.so stock.so patched.so --desc "what it d
 ```sh
 tools/lpatch/test.sh                         # lpatch: fresh vs committed build, recipes, deltas
 tools/check-downloads.sh                     # the website's kit zips match kits/
+sh tools/test-hud-build.sh                   # src/hud/build.sh's steps on a made-up app (no stock files)
 ```
 
 **Mock head unit.** `tools/mock/install-test.sh` installs and uninstalls the package against a copy of a car's

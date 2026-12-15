@@ -171,8 +171,11 @@ the Ioniq 5 US 260507 on 2026-11-04; to redo it (or for another car):
 ## Later
 
 - **Ioniq 5 260903 (done):** the EV smali edits rebuilt onto the 260903
-  turn-by-turn GPM (steps 3 and 5 above, from `patches/neev23_260903/HKMC_GPM.tbt.lpd`);
-  the `.lpd` carries its whole result, like the set's other patches. The
+  turn-by-turn GPM (steps 3 and 5 above); the `.lpd` carries its whole result,
+  like the set's other patches. That GPM is now the universal
+  `HKMC_GPM.tbt.b0a8811e` build, made by `src/hud/build.sh`, which also rebuilds
+  this EV GPM from it with `ev/gpm-ev/build.sh` and
+  `ev/tools/patch_gpm_smali.py <tree>` (`notes/hud-build.md`). The
   HEV/BCM numbers were re-checked on that firmware first
   (`notes/ev-vehicle-commands.md`). Every EV GPM patch now carries the same EV
   classes (rebuilt 2026-11-26 with the Canadian EV6's hashes).

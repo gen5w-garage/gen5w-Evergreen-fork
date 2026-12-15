@@ -71,8 +71,8 @@ jobs:
           out lpatch  '^(tools/lpatch/|recipes/|tools/mkdelta\.py|tools/mkrecipe\.py)'
           out ev6aac  '^(src/ev6aac/|packages/wireless-carplay-aa/comp/4_audio/files/libev6aac\.so|ev/carplay/native/|ev/carplay/build\.sh|packages/wireless-carplay-aa/comp/2_tbt/files/)'
           out kits    '^(kits/|docs/downloads/|recipes/|tools/build-kit\.sh|tools/check-downloads\.sh|tools/test-recovery-stick\.sh|tools/lpatch/lpatch$)'
-          out package '^(packages/|patches/|recipes/|tools/build-package\.sh|tools/lpatch/lpatch$|tools/lpatch/lpatch\.c|tools/compat-built\.py|docs/data/compat\.json|tools/test-universal\.sh|tools/test-cars\.sh|tools/test-carplay-core\.sh|tools/test-aa-bt-key\.sh|tools/test-install-undo\.sh|tools/mkuniversal\.py|tools/check-descriptor\.py|tools/test-nemesis-data\.sh|tools/test-aa-utf8-cut\.py)'
-          out ev      '^(ev/|packages/wireless-carplay-aa/(scripts/build\.sh|svc/)|tools/test-ev-select\.sh|tools/test-evlog-offload\.sh|tools/test-wifi-client-warn\.sh|tools/test-hotspot-firewall\.sh|tools/ev-check\.py|tools/test-ev-check\.sh|ev/car-reference|tools/test-perf\.sh|tools/perf-lib\.sh|tools/toolbox-stubs\.sh)'
+          out package '^(packages/|patches/|recipes/|tools/build-package\.sh|tools/lpatch/lpatch$|tools/lpatch/lpatch\.c|tools/compat-built\.py|docs/data/compat\.json|tools/test-universal\.sh|tools/test-cars\.sh|tools/test-carplay-core\.sh|tools/test-aa-bt-key\.sh|tools/test-install-undo\.sh|tools/test-aa-utf8-cut\.py|tools/mkuniversal\.py|tools/check-descriptor\.py|tools/test-nemesis-data\.sh)'
+          out ev      '^(ev/|src/hud/|tools/test-hud-build\.sh|tools/mkdelta\.py|tools/lpatch/lpatch\.c|packages/wireless-carplay-aa/(scripts/build\.sh|svc/)|tools/test-ev-select\.sh|tools/test-evlog-offload\.sh|tools/test-wifi-client-warn\.sh|tools/test-hotspot-firewall\.sh|tools/ev-check\.py|tools/test-ev-check\.sh|ev/car-reference|tools/test-perf\.sh|tools/perf-lib\.sh|tools/toolbox-stubs\.sh)'
 
   build-lpatch:
     name: Build and Test Lpatch
@@ -276,6 +276,13 @@ jobs:
 
       - name: EV code on the JVM (preconditioning, log rows, capacity scaling)
         run: sh ev/gpm-ev/test/run.sh
+
+      - name: HUD build steps on a made-up app (odexdex, delta, baksmali, the smali edits, smali, mkdelta)
+        run: |
+          sudo apt-get install -y -qq libsmali-java > /dev/null
+          pip install --require-hashes -r tools/requirements.txt
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;34.0.0" > /dev/null
+          sh tools/test-hud-build.sh
 
       - name: EV log tool (check and clean)
         run: sh ev/tools/test_evlog.sh
