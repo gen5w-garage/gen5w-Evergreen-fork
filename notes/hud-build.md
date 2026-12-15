@@ -1,8 +1,10 @@
 # Android Auto directions on the cluster and HUD: sources and rebuild
 
-The Android Auto work on the 260903 GPM and navigation app, so far outside
-the turn-by-turn: behind a switch, day and night kept through tunnels and
-shade. In GPM: the custom key's connectivity
+The Android Auto turn-by-turn work for the cluster and HUD on the 260903
+GPM and navigation app: the destination
+symbol on the stop's side, roundabout icons by angle, no spinner fallback,
+turns-ahead icons by angle, day and
+night kept through tunnels and shade. Outside the cluster, in GPM: the custom key's connectivity
 pop-over closed when GPM brought Android Auto forward for that press, and,
 behind switches, the connection timing (for wireless sessions an 8 s ping
 timeout and a 1 s wait before reconnecting after a connection error, up to 6
@@ -35,6 +37,13 @@ hand from a shell, as root (`setprop persist.eg.<name> 1`).
 | `aa_resume` | Music back after a dropped session (below); read once per session |
 | `aa_dpi` | Android Auto's screen density, 100-320; unset, or 240 (the car's own), is no override |
 | `aa_link` | The connection timing: a wireless session's ping timeout 8 s (GPM's 3 s; the session ends when the phone's answer is that late), the next try after a wireless connection error after 1 s (GPM's 3 s), up to 6 video frames waiting for the phone's acknowledgement (GPM's 4). Off, GPM's own values pass through unchanged (`AaLink`). Read as a session starts, and at each error |
+
+Whatever the switches: under phone guidance the navigation app mutes its own compass frames (with
+some others), and once the route ends the car sends a compass only when the heading moves on
+by a 22.5° step, so a parked car's cluster would show its loading ring until then. The navigation app keeps
+the latest compass, sent or muted, and the first of its frames after the route ends (it sends one
+about every second) starts a thread that, 1 s after that end, sends it once unless a route has
+started again, then ends.
 
 Day and night (`persist.eg.night_hold`, on at 1): in automatic dimming GPM's night mode
 follows the car's light sensor, which goes dark in a tunnel and under bridges and trees, while the
@@ -90,19 +99,21 @@ in the system log (tag `Leafia`), with the pop-up type and times in ms.
 
 | Path | What |
 |---|---|
-| `src/hud/gpm/src/` | `LaneLogger` (density override), `MediaResume` (music back after a drop), `ConnectivityKey` (the custom key's pop-over), `AaLink` (the connection timing), compiled into GPM |
-| `src/hud/gpm/stubs/` | For javac only: `GalConnectionSession` and `sink/d/d` (GPM's own) |
-| `src/hud/gpm/test/` | `LaneLoggerTest`, `MediaResumeTest`, `ConnectivityKeyTest` and `AaLinkTest` with small `android.os` shims; `sh src/hud/gpm/test/run.sh` |
+| `src/hud/gpm/src/` | `TurnFormat` (turn, roundabout and ahead formatting), `LaneLogger` (density override), `MediaResume` (music back after a drop), `ConnectivityKey` (the custom key's pop-over), `AaLink` (the connection timing), compiled into GPM |
+| `src/hud/gpm/stubs/` | For javac only: `NavigationCluster` (the real class is in the car's `automotive.jar`), and `GalConnectionSession` and `sink/d/d` (GPM's own) |
+| `src/hud/gpm/test/` | `TurnFormatTest`, `LaneLoggerTest`, `MediaResumeTest`, `TbtReplayTest`, `ConnectivityKeyTest` and `AaLinkTest` with small `android.os` shims; `DriveReplayTest`, recorded callbacks in `test/fixtures` (numbers only) replayed in virtual time; `sh src/hud/gpm/test/run.sh` |
 | `src/hud/navi/src/`, `src/hud/navi/stubs/` | The navigation app's `LaneLogger`, and a `NaviConfig` stub |
 | `src/hud/navi/test/` | `NaviLoggerTest`; `patch_smali_test.py`; `sh src/hud/navi/test/run.sh` |
-| `src/hud/patch_hud_smali.py` | Every hand edit to the apps' own smali (GPM: `GpmNaviTBTManager`, `VideoSink`, `sink/b/l`, `GalReceiver`, `GalReceiverService$ConnectionHandler`, `GalConnectionSession`, `GalConnectionSession$3`, `GalReceiverService$3`, `$6`, `$13`; navigation: status calls), as anchored edits |
-| `src/hud/gpm/test/patch_smali_test.py` | The connection timing's three hooks only add the pass through `AaLink` (nothing of GPM's changes) and refuse other shapes; the `MediaResume` and `ConnectivityKey` hooks; the check of our calls and field references into GPM's classes (run by `src/hud/gpm/test/run.sh`) |
+| `src/hud/patch_hud_smali.py` | Every hand edit to the apps' own smali (GPM: `GpmNaviTBTManager`, `VideoSink`, `sink/b/l`, `GalReceiver`, `GalReceiverService$ConnectionHandler`, `GalConnectionSession`, `GalConnectionSession$3`, `GalReceiverService$3`, `$6`, `$13`; navigation: `sendClusterData`, status calls), as anchored edits |
+| `src/hud/gpm/test/patch_smali_test.py` | The connection timing's three hooks only add the pass through `AaLink` (nothing of GPM's changes) and refuse other shapes; the `MediaResume` and `ConnectivityKey` hooks; the destination path and the roundabout hand-over to GPM's method; the check of our calls and field references into GPM's classes (run by `src/hud/gpm/test/run.sh`) |
 | `src/hud/build.sh` | The whole rebuild, and the check against the committed set |
 | `src/hud/steps.sh` | The build steps `build.sh` runs (odexdex, baksmali, compile, smali) |
 | `tools/test-hud-build.sh` | Those steps, the smali edit script and `mkdelta.py` on a made-up app, with no stock files (CI): no edits give the base dex back byte for byte, a test edit and a compiled class change only what they should, the delta rebuilds the result |
 
 Each edit names its method; the `.method` line must occur once in the class
-and the anchor once in that method, or the run stops. The script
+and the anchor once in that method, or the run stops. `aheadType`, replaced
+whole, and `setRoundAboutDisplayType`, kept whole under a new name behind ours,
+are checked by the sha256 of their base text instead of carrying it. The script
 also stops if a class it installs already exists, if an edit calls a method our
 classes don't have, or if our classes or edits name a method or field of the
 app's own classes that the base doesn't have (a stub that drifted); on the car
@@ -120,11 +131,19 @@ that build's dex (`23c0fa69` and `668e5383`), and disassembles it with
 those builds stay:
 - GPM's Android Auto roundabout fix (a lone `ROUNDABOUT_ENTER` sent the
   roundabout way from `onNextTurn`, a missing exit angle guessed from the exit
-  number, an exit with no side taken as right).
+  number, an exit with no side taken as right). `setRoundAboutDisplayType` is
+  kept whole as `setRoundAboutDisplayTypeBase`; ours hands `TurnFormat` the
+  roundabouts it draws by angle (event 13 with an angle, or with neither an
+  angle nor an exit number) and everything else (events 11 and 12, and 13 with
+  an exit number but no angle) to GPM's.
 - GPM's cluster cards (`leafia*` in `GpmNaviTBTManager`): the 3D roundabout's
   direction on a 45-degree grid, the side street for a roundabout, a ramp's
   card (`leafiaRamp0`) and the exit cards by region (`leafiaNaExit`: 164, 165
-  and 163 on North American units, else GPM's 81, 82 and 86).
+  and 163 on North American units, else GPM's 81, 82 and 86). The turns-ahead
+  rows take ours (`TurnFormat.getAheadType`) in place of `leafiaAheadType`, and
+  `start()` asks `leafiaNaExit` once for the right exit's code and tells
+  `TurnFormat.setExitCards`, so every exit card of ours (the rows, the HUD's) follows the same rule. A fork with no
+  side gets the fork card (0xac) inside `leafiaRamp0`, where the base sets none.
 - The navigation app's lane-frame drops (0x17ef) while a phone guides, in
   `sendClusterData` and `NativeCall.sendClusterParser`. Both stay.
 

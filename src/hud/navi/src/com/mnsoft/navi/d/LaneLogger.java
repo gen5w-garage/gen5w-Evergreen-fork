@@ -205,6 +205,108 @@ public class LaneLogger {
         processCarLanesStep(null, new CarLanesItem("dist", null, dist, now), now);
     }
 
+    // --- The car's compass, shown again when a projected route ends ---
+    // Under phone guidance the navigation app's compass frames (type 0, display type 8) are muted,
+    // and once the route ends the car sends one only when the heading moves to another 22.5-degree
+    // step: parked, never. The latest compass the app sent or had muted is kept, and the first frame
+    // after a projected route ends (the app sends one about every second) starts a thread that, a
+    // second after the latest such end, sends it once, unless a route has started again. The thread
+    // then ends.
+    private static final Object COMPASS_LOCK = new Object();
+    private static volatile int[] sLastCompass = null;
+    private static volatile boolean sCompassProj = false;
+    private static Thread sCompassThread = null;
+    /** When the latest projected route ended (uptime ms). */
+    private static volatile long sCompassEndAt = 0;
+    private static volatile int sCompassSends = 0;
+    /** After a projected route ends, the compass is sent again this much later (after GPM's empty frame). */
+    static final long COMPASS_RESEND_MS = 1000;
+
+    /**
+     * sendClusterData's frames, at its start: the compass kept (above), the route's end noticed.
+     */
+    public static void noteClusterData(int type, int[] ints) {
+        try {
+            boolean proj = projectionRouteNow();
+            if (sCompassProj && !proj) {
+                sCompassEndAt = SystemClock.uptimeMillis();
+                startCompassResend();
+            }
+            sCompassProj = proj;
+            if (type == 0 && ints != null && ints.length >= 8 && ints[0] == 8) {
+                int[] c = new int[ints.length];
+                System.arraycopy(ints, 0, c, 0, ints.length);
+                sLastCompass = c;
+            }
+        } catch (Throwable t) {
+            // Never throw
+        }
+    }
+
+    private static void startCompassResend() {
+        synchronized (COMPASS_LOCK) {
+            if (sCompassThread != null || sLastCompass == null) return;
+            sCompassThread = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    resendCompass();
+                }
+            }, "EvergreenCompass");
+            sCompassThread.setDaemon(true);
+            sCompassThread.start();
+        }
+    }
+
+    /**
+     * A second after the latest route end: the kept compass, once, unless a route has started again.
+     * A route that ends after the wait is over gets a resend of its own.
+     */
+    private static void resendCompass() {
+        long end = 0;
+        try {
+            while (true) {
+                end = sCompassEndAt;
+                long wait = end + COMPASS_RESEND_MS - SystemClock.uptimeMillis();
+                if (wait <= 0) break;
+                Thread.sleep(wait);
+            }
+            int[] c = sLastCompass;
+            if (c != null && !projectionRouteNow()) {
+                Class.forName("com.mnsoft.navi.d.a")
+                        .getMethod("sendClusterData", int.class, int[].class, double[].class, String[].class, byte[].class)
+                        .invoke(null, 0, c.clone(), null, null, null);
+                sCompassSends++;
+            }
+        } catch (Throwable t) {
+            // Never throw
+        } finally {
+            boolean again;
+            synchronized (COMPASS_LOCK) {
+                sCompassThread = null;
+                again = sCompassEndAt != end;
+            }
+            if (again) startCompassResend();
+        }
+    }
+
+    public static int compassSendsForTest() {
+        return sCompassSends;
+    }
+
+    public static boolean compassThreadForTest() {
+        synchronized (COMPASS_LOCK) {
+            return sCompassThread != null;
+        }
+    }
+
+    private static boolean projectionRouteNow() {
+        try {
+            return com.mnsoft.navi.util.NaviConfig.projectionRoute();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     /** For tests: whether the thread that sends to GPM was ever started. */
     public static boolean carLanesSenderStartedForTest() {
         return sCarLanesSenderThread != null;

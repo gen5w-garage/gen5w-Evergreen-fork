@@ -277,7 +277,7 @@ jobs:
       - name: EV code on the JVM (preconditioning, log rows, capacity scaling)
         run: sh ev/gpm-ev/test/run.sh
 
-      - name: HUD on the JVM (switches)
+      - name: HUD turn format on the JVM (switches)
         run: |
           sh src/hud/gpm/test/run.sh
           sh src/hud/navi/test/run.sh

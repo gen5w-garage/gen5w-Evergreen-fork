@@ -52,7 +52,7 @@ def test_lane_drops_kept():
     e = [x for x in EDITS[NATIVE_CALL] if x.method == PARSER]
     check(not e, f"sendClusterParser: no edit (found {len(e)})")
 
-    # 2. sendClusterData's drop: the method has no edit, or only a call at its start that takes no
+    # 2. sendClusterData's drop: the method's only edit is a call at its start that takes no
     # result, so its drop and return stay as they are
     for x in EDITS.get("com/mnsoft/navi/d/a.smali", []):
         if x.method != SEND_DATA:
@@ -71,7 +71,7 @@ def test_lane_drops_kept():
     check("updateLaneInfo" not in src and "sendClusterParser\"" not in src,
           "the navigation app's LaneLogger never calls updateLaneInfo or sendClusterParser")
     sends = re.findall(r'getMethod\("sendClusterData"[^;]*?\.invoke\(null, ([^,]+),', src, re.S)
-    check(sends == [], f"it calls sendClusterData nowhere (found {sends})")
+    check(sends == ["0"], f"its one sendClusterData call is type 0, the compass (found {sends})")
     print("PASS: #42: both lane drops under phone guidance kept; nothing of ours sends a lane frame to the cluster.")
 
 
