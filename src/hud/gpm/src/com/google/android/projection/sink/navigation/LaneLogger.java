@@ -72,8 +72,147 @@ public class LaneLogger {
         sLastNightHoldCheckTime = Long.MIN_VALUE / 4;
     }
 
+    public static byte[] hexToBytes(String s) {
+        if (s == null) return null;
+        int len = s.length();
+        byte[] data = new byte[len / 2];
+        for (int i = 0; i < len; i += 2) {
+            int h = Character.digit(s.charAt(i), 16);
+            int l = Character.digit(s.charAt(i + 1), 16);
+            if (h < 0 || l < 0) return null;
+            data[i / 2] = (byte) ((h << 4) + l);
+        }
+        return data;
+    }
+
+    private static int readVarint(byte[] buf, int offset) {
+        int val = 0;
+        int shift = 0;
+        int i = offset;
+        while (i < buf.length) {
+            byte b = buf[i++];
+            val |= (b & 0x7F) << shift;
+            shift += 7;
+            if ((b & 0x80) == 0) break;
+        }
+        return val;
+    }
+
+    private static int skipVarint(byte[] buf, int offset) {
+        int i = offset;
+        while (i < buf.length) {
+            byte b = buf[i++];
+            if ((b & 0x80) == 0) break;
+        }
+        return i;
+    }
+
+    // --- S Blob parsing (Event 33) ---
+    public static void onNavDump(String navdump) {
+        try {
+            if (navdump == null || !navdump.startsWith("S ")) {
+                return;
+            }
+            int firstSpace = navdump.indexOf(' ');
+            int secondSpace = navdump.indexOf(' ', firstSpace + 1);
+            if (secondSpace < 0) return;
+            String hexStr = navdump.substring(secondSpace + 1).trim();
+            byte[] data = hexToBytes(hexStr);
+            if (data == null || data.length == 0) return;
+
+            // Find field 1 (Step)
+            int idx = 0;
+            int stepStart = -1;
+            int stepLen = -1;
+            while (idx < data.length) {
+                int tag = readVarint(data, idx);
+                idx = skipVarint(data, idx);
+                int fn = tag >>> 3;
+                int wt = tag & 7;
+                if (wt == 0) {
+                    idx = skipVarint(data, idx);
+                } else if (wt == 2) {
+                    int len = readVarint(data, idx);
+                    idx = skipVarint(data, idx);
+                    if (fn == 1) {
+                        stepStart = idx;
+                        stepLen = len;
+                        break;
+                    }
+                    idx += len;
+                } else if (wt == 1) {
+                    idx += 8;
+                } else if (wt == 5) {
+                    idx += 4;
+                } else {
+                    break;
+                }
+            }
+
+            if (stepStart < 0 || stepLen <= 0) return;
+
+            // Inside Step, scan for field 1 (the maneuver)
+            idx = stepStart;
+            int stepEnd = Math.min(stepStart + stepLen, data.length);
+            int mType = -1, mExit = -1, mAngle = -1;
+
+            while (idx < stepEnd) {
+                int tag = readVarint(data, idx);
+                idx = skipVarint(data, idx);
+                int fn = tag >>> 3;
+                int wt = tag & 7;
+                if (wt == 0) {
+                    idx = skipVarint(data, idx);
+                } else if (wt == 2) {
+                    int len = readVarint(data, idx);
+                    idx = skipVarint(data, idx);
+                    if (fn == 1) {
+                        // The maneuver: 1 type (the Car App Library's Maneuver.TYPE_*), 2 roundabout exit
+                        // number, 3 roundabout angle
+                        int midx = idx, mend = Math.min(idx + len, stepEnd);
+                        while (midx < mend) {
+                            int mtag = readVarint(data, midx);
+                            midx = skipVarint(data, midx);
+                            int mfn = mtag >>> 3, mwt = mtag & 7;
+                            if (mwt == 0) {
+                                int v = readVarint(data, midx);
+                                midx = skipVarint(data, midx);
+                                if (mfn == 1) mType = v;
+                                else if (mfn == 2) mExit = v;
+                                else if (mfn == 3) mAngle = v;
+                            } else if (mwt == 2) {
+                                int skipM = readVarint(data, midx);
+                                midx = skipVarint(data, midx) + skipM;
+                            } else if (mwt == 1) {
+                                midx += 8;
+                            } else if (mwt == 5) {
+                                midx += 4;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    idx += len;
+                } else if (wt == 1) {
+                    idx += 8;
+                } else if (wt == 5) {
+                    idx += 4;
+                } else {
+                    break;
+                }
+            }
+
+            TurnFormat.onRawManeuver(mType, mExit, mAngle);
+        } catch (Throwable t) {
+            // Never throw
+        }
+    }
+
     /** GPM's night mode as the car last set it (setNightMode): 1 night, 0 day, -1 not set yet. */
     private static volatile int sNight = -1;
+
+    /** For tests: the night mode the car last set (1 night, 0 day, -1 not set). */
+    public static void setNightForTest(int night) { sNight = night; }
 
     // --- Car Lanes Receiver ---
     public static class CarLanesReceiver extends BroadcastReceiver {

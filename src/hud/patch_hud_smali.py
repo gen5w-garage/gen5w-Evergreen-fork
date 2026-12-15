@@ -3,7 +3,9 @@
 
 usage: patch_hud_smali.py gpm|navi <base tree> <classes smali> <out tree>
 
-  gpm   HKMC_GPM (Android Auto): the connection timing behind
+  gpm   HKMC_GPM (Android Auto): roundabout icons, no
+        spinner (type 65) fallback, ahead icons with angle,
+        the connection timing behind
         persist.eg.aa_link (AaLink: for wireless sessions an 8 s ping
         timeout and a 1 s wait before a reconnect after a connection
         error, up to 6 unacknowledged video frames), music back after a
@@ -276,7 +278,316 @@ GPM_EDITS = [
     ]),
     # The turn-by-turn manager.
     ("com/google/android/projection/sink/navigation/GpmNaviTBTManager.smali", [
-        # Teardown (also stop below): stop the car lanes receiver.
+        # No spinner: the clear/unknown icon is 65 with direction 0 (64 shows a
+        # loading spinner on the cluster). Same in setTurnDisplayType below.
+        # (The base's setUnknownDisplayType has the same 64, but nothing calls it.)
+        replace(".method static synthetic access$1300(Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;)V",
+"""\
+    const/16 v0, 0x40
+
+""",
+"""\
+    const/16 v0, 0x41
+
+"""),
+        ins_before(".method static synthetic access$1300(Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;)V",
+"""\
+    return-void
+""",
+"""\
+    const/4 v0, 0x0
+
+    iput v0, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mDirection:I
+
+"""),
+        # Turns-ahead icon from TurnFormat.getAheadType, which also takes the
+        # row's angle and exit number (65 if it throws); the old two-argument
+        # form stays as a wrapper. Callers pass mAheadAng and mAheadExit
+        # (sendClusterAhead, sendHudList).
+        replace_method(".method private aheadType(II)I", "626f5553d55e73c9f42e7e2e675bdcc2dc481432239333d1713d521f79ce1074",
+"""\
+.method private aheadType(IIII)I
+    .registers 6
+
+    :try_start_0
+    invoke-static {p1, p2, p3, p4}, Lcom/google/android/projection/sink/navigation/TurnFormat;->getAheadType(IIII)I
+
+    move-result v0
+    :try_end_0
+    .catchall {:try_start_0 .. :try_end_0} :catchall_0
+
+    return v0
+
+    :catchall_0
+    move-exception v0
+
+    const/16 v0, 0x41
+
+    return v0
+.end method
+
+.method private aheadType(II)I
+    .registers 4
+
+    const/4 v0, -0x1
+
+    invoke-direct {p0, p1, p2, v0, v0}, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->aheadType(IIII)I
+
+    move-result v0
+
+    return v0
+.end method
+"""),
+        # End of guidance: reset roundabout memory.
+        ins_after(".method private releaseGuidance()V",
+"""\
+    .registers 12
+""",
+"""\
+
+    invoke-static {}, Lcom/google/android/projection/sink/navigation/TurnFormat;->resetRoundabout()V
+"""),
+        # GPM's list picker (leafiaAheadType: the main card's code, the loading ring
+        # where it has none) is replaced by ours, which has a card for every row; its exit
+        # cards still follow GPM's rule (TurnFormat.exitCard, from leafiaNaExit).
+        replace(".method private sendClusterAhead(I)V",
+"""\
+    invoke-direct {p0, v0, v7, v1}, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->leafiaAheadType(III)I
+
+""",
+"""\
+    iget-object v8, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mAheadAng:[I
+
+    aget v8, v8, v1
+
+    iget-object v9, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mAheadExit:[I
+
+    aget v9, v9, v1
+
+    invoke-direct {p0, v0, v7, v8, v9}, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->aheadType(IIII)I
+
+"""),
+        replace(".method private sendClusterAhead(I)V",
+"""\
+    iget-object v0, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mAheadAng:[I
+
+    aget v0, v0, v1
+
+""",
+"""\
+    iget-object v0, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mAheadEv:[I
+
+    aget v0, v0, v1
+
+    invoke-static {v0, v8, v9}, Lcom/google/android/projection/sink/navigation/TurnFormat;->aheadDirection(III)I
+
+    move-result v0
+
+"""),
+        replace(".method private sendClusterAhead(I)V",
+"""\
+    invoke-direct {p0, v2, v5, v1}, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->leafiaAheadType(III)I
+
+""",
+"""\
+    iget-object v7, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mAheadAng:[I
+
+    aget v7, v7, v1
+
+    iget-object v8, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mAheadExit:[I
+
+    aget v8, v8, v1
+
+    invoke-direct {p0, v2, v5, v7, v8}, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->aheadType(IIII)I
+
+"""),
+        # The turns-ahead maneuver's angle and exit number go to aheadType too. v1 holds
+        # the current turn type until the frame is built, so the array index
+        # uses v6 and the exit v7, which sendHudList sets later before reading them.
+        replace(".method private sendHudList()V",
+"""\
+    invoke-direct {p0, v3, v4, v5}, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->leafiaAheadType(III)I
+
+""",
+"""\
+    iget-object v5, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mAheadAng:[I
+
+    const/4 v6, 0x0
+
+    aget v5, v5, v6
+
+    iget-object v7, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mAheadExit:[I
+
+    aget v7, v7, v6
+
+    invoke-direct {p0, v3, v4, v5, v7}, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->aheadType(IIII)I
+
+"""),
+        # The destination: the arrival message (6) and a DESTINATION turn both
+        # go to setDestinationDisplayType (the flag on its side of the road,
+        # 113/114, or 112) instead of the base's plain type 3.
+        replace(".method static synthetic access$1200(Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;)V",
+"""\
+    const/4 v0, 0x3
+
+    iput v0, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mDisplayType:I
+""",
+"""\
+    invoke-direct {p0}, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->setDestinationDisplayType()V
+"""),
+        ins_before(".method private setTurnDisplayType(II)V",
+"""\
+    sget-object v0, Lcom/google/android/projection/proto/Protos$NavigationNextTurnEvent$NextTurnEnum;->STRAIGHT:Lcom/google/android/projection/proto/Protos$NavigationNextTurnEvent$NextTurnEnum;
+""",
+"""\
+    sget-object v0, Lcom/google/android/projection/proto/Protos$NavigationNextTurnEvent$NextTurnEnum;->DESTINATION:Lcom/google/android/projection/proto/Protos$NavigationNextTurnEvent$NextTurnEnum;
+
+    invoke-virtual {v0}, Lcom/google/android/projection/proto/Protos$NavigationNextTurnEvent$NextTurnEnum;->getNumber()I
+
+    move-result v0
+
+    if-ne p1, v0, :cond_not_destination
+
+    invoke-direct {p0}, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->setDestinationDisplayType()V
+
+    return-void
+
+    :cond_not_destination
+"""),
+        # A stop on the way (mEstPoint 1): the car's own table draws 116 (0x74)
+        # with the flag on the right of the road and 117 (0x75) with it on the
+        # left, as for the destination's 113/114. The base's method has them the
+        # other way round; nothing called it before the edits above. The right
+        # side's branch (to :cond_14 when not right) and the left side's (to
+        # :cond_1f) each get the other number.
+        replace(".method private setDestinationDisplayType()V",
+"""\
+    if-ne v2, v1, :cond_14
+
+    const/16 v0, 0x75
+""",
+"""\
+    if-ne v2, v1, :cond_14
+
+    const/16 v0, 0x74
+"""),
+        replace(".method private setDestinationDisplayType()V",
+"""\
+    if-ne v2, v1, :cond_1f
+
+    const/16 v0, 0x74
+""",
+"""\
+    if-ne v2, v1, :cond_1f
+
+    const/16 v0, 0x75
+"""),
+        # A fork with no side shows the fork icon (0xac), then goes on as the
+        # base's own sideless fork does (the direction set at :goto_77). The base
+        # sets the ramp card in leafiaRamp0, which setRampDisplayType calls.
+        replace(".method private leafiaRamp0(II)V",
+"""\
+    if-ne p2, v0, :cond_77
+
+""",
+"""\
+    if-ne p2, v0, :cond_fork_center
+
+"""),
+        ins_after(".method private leafiaRamp0(II)V",
+"""\
+    goto :goto_77
+""",
+"""\
+
+    :cond_fork_center
+    const/16 v0, 0xac
+
+    iput v0, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mDisplayType:I
+
+    goto :goto_77
+"""),
+        # Roundabouts: an entry and exit with its exit angle, or the exit step
+        # with neither angle nor exit number, gets its icon and direction from
+        # TurnFormat (by exit angle, kept across exit callbacks; 65/0 if it
+        # throws). A lone entry (11), an exit (12), and an entry and exit with
+        # an exit number but no angle keep the base method, kept whole as
+        # setRoundAboutDisplayTypeBase (exit guessed from the number, a lone
+        # entry shown as entry and exit, an exit with no side to the right, the
+        # 3D roundabout's direction from the exit angle on a 45-degree grid).
+        wrap_method(".method private setRoundAboutDisplayType(III)V", "300328aea7e457aeda6e85067d3cc65bac971ce5d60ab910a0332922b58ad013",
+                    ".method private setRoundAboutDisplayTypeBase(III)V",
+"""\
+.method private setRoundAboutDisplayType(III)V
+    .registers 6
+
+    const/16 v0, 0xd
+
+    if-ne p1, v0, :cond_rb_base
+
+    if-gez p3, :cond_rb_turnformat
+
+    iget v0, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mTurnNumber:I
+
+    if-lez v0, :cond_rb_turnformat
+
+    :cond_rb_base
+    invoke-direct {p0, p1, p2, p3}, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->setRoundAboutDisplayTypeBase(III)V
+
+    return-void
+
+    :cond_rb_turnformat
+    :try_start_0
+    invoke-static {p1, p2, p3}, Lcom/google/android/projection/sink/navigation/TurnFormat;->formatRoundabout(III)I
+
+    move-result v0
+
+    iput v0, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mDisplayType:I
+
+    invoke-static {}, Lcom/google/android/projection/sink/navigation/TurnFormat;->getRoundaboutDir()I
+
+    move-result v0
+
+    iput v0, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mDirection:I
+    :try_end_0
+    .catchall {:try_start_0 .. :try_end_0} :catchall_0
+
+    :goto_0
+    return-void
+
+    :catchall_0
+    move-exception v0
+
+    const/16 v1, 0x41
+
+    iput v1, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mDisplayType:I
+
+    const/4 v1, 0x0
+
+    iput v1, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mDirection:I
+
+    goto :goto_0
+.end method
+"""),
+        replace(".method private setTurnDisplayType(II)V",
+"""\
+    const/16 v2, 0x40
+
+""",
+"""\
+    const/16 v2, 0x41
+
+"""),
+        # The turn frame goes to the cluster through TurnFormat.sendTBT.
+        replace(".method private updateTBTInfo()V",
+"""\
+    invoke-virtual/range {v0 .. v9}, Lcom/hkmc/cluster/NavigationCluster;->updateTBTInfo(IIFFIIIII)V
+""",
+"""\
+    invoke-static/range {v0 .. v9}, Lcom/google/android/projection/sink/navigation/TurnFormat;->sendTBT(Lcom/hkmc/cluster/NavigationCluster;IIFFIIIII)V
+"""),
+        # Teardown (also stop below): stop the car lanes receiver and clear any
+        # maneuver state left for the cluster.
         ins_after(".method public destroy()V",
 """\
     .registers 3
@@ -284,8 +595,58 @@ GPM_EDITS = [
 """\
 
     invoke-static {}, Lcom/google/android/projection/sink/navigation/LaneLogger;->stopCarLanes()V
+
+    iget-object v0, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mClusterService:Lcom/hkmc/cluster/NavigationCluster;
+
+    invoke-static {v0}, Lcom/google/android/projection/sink/navigation/TurnFormat;->onDisconnect(Lcom/hkmc/cluster/NavigationCluster;)V
 """),
-        # Start the car lanes receiver.
+        # Each maneuver is handed to TurnFormat (roundabout memory); NAVDUMP to
+        # LaneLogger.onNavDump.
+        ins_after(".method public onNextTurn(Ljava/lang/String;IIII)V",
+"""\
+    invoke-static {v0, p1}, Landroid/util/Log;->d(Ljava/lang/String;Ljava/lang/String;)I
+""",
+"""\
+
+    invoke-static {p1}, Lcom/google/android/projection/sink/navigation/LaneLogger;->onNavDump(Ljava/lang/String;)V
+"""),
+        ins_before(".method public onNextTurn(Ljava/lang/String;IIII)V",
+"""\
+    const/16 v0, 0x20
+""",
+"""\
+    invoke-static {p3, p2, p4, p5}, Lcom/google/android/projection/sink/navigation/TurnFormat;->onNextTurn(IIII)V
+
+"""),
+        # Status: TurnFormat tracks it.
+        ins_after(".method public onStatus(I)V",
+"""\
+    .registers 4
+""",
+"""\
+
+    invoke-static {p1}, Lcom/google/android/projection/sink/navigation/TurnFormat;->onStatus(I)V
+"""),
+        # onNextTurn(event=32) is the only writer of mEstPoint (1 for a stop on the
+        # way, 0 for the destination). onTrip always packs est=0 with bit 0x800 set
+        # and would fight onNextTurn(32) every second, the arrival flag flickering
+        # between the stop's and the destination's: its write is always skipped
+        # (v0 is 0 at its branch).
+        replace(".method public onTrip(III)V",
+"""\
+    and-int/lit16 v0, p3, 0x800
+
+    if-eqz v0, :cond_e
+""",
+"""\
+    and-int/lit16 v0, p3, 0x800
+
+    const/4 v0, 0x0
+
+    if-eqz v0, :cond_e
+"""),
+        # Start the car lanes receiver. First, which exit cards this unit takes:
+        # GPM's rule (leafiaNaExit) for the right exit's code, told to TurnFormat.
         replace(".method public start()V",
 """\
     .registers 2
@@ -293,6 +654,14 @@ GPM_EDITS = [
 """,
 """\
     .registers 3
+
+    const/16 v0, 0x51
+
+    invoke-static {v0}, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->leafiaNaExit(I)I
+
+    move-result v0
+
+    invoke-static {v0}, Lcom/google/android/projection/sink/navigation/TurnFormat;->setExitCards(I)V
 
     iget-object v0, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mContext:Landroid/content/Context;
 
@@ -306,12 +675,28 @@ GPM_EDITS = [
 """\
 
     invoke-static {}, Lcom/google/android/projection/sink/navigation/LaneLogger;->stopCarLanes()V
+
+    iget-object v0, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mClusterService:Lcom/hkmc/cluster/NavigationCluster;
+
+    invoke-static {v0}, Lcom/google/android/projection/sink/navigation/TurnFormat;->onDisconnect(Lcom/hkmc/cluster/NavigationCluster;)V
 """),
     ]),
 ]
 
 
 NAVI_EDITS = [
+    ("com/mnsoft/navi/d/a.smali", [
+        # sendClusterData's frames, at its start: the compass kept and a route's end
+        # noticed, for the compass resend.
+        ins_after(".method public static sendClusterData(I[I[D[Ljava/lang/String;[B)V",
+"""\
+    .registers 18
+""",
+"""\
+
+    invoke-static/range {p0 .. p1}, Lcom/mnsoft/navi/d/LaneLogger;->noteClusterData(I[I)V
+"""),
+    ]),
     # The engine's tunnel state (to GPM, for day and night).
     ("com/mnsoft/navi/NativeCall.smali", [
         ins_after(".method public static retCommonStatus(IIILjava/lang/String;)I",
@@ -328,7 +713,7 @@ NAVI_EDITS = [
 
 # Each app's edits, and the classes of ours they may call (smali descriptors).
 APPS = {
-    "gpm": (GPM_EDITS, (GPM_PKG + "LaneLogger;", GPM_PKG + "MediaResume;",
+    "gpm": (GPM_EDITS, (GPM_PKG + "LaneLogger;", GPM_PKG + "TurnFormat;", GPM_PKG + "MediaResume;",
                         GPM_PKG + "ConnectivityKey;", GPM_PKG + "AaLink;")),
     "navi": (NAVI_EDITS, (NAVI_PKG + "LaneLogger;",)),
 }

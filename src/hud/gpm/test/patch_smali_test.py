@@ -51,6 +51,12 @@ def apply(rel, text, edits=None):
     return path.read_text()[len(".class public LTest;\n.super Ljava/lang/Object;\n\n\n# virtual methods\n"):]
 
 
+def changed_lines(before, after):
+    a, b = before.splitlines(), after.splitlines()
+    check(len(a) == len(b), "the edit replaces instructions in place (same line count)")
+    return [(i, x, y) for i, (x, y) in enumerate(zip(a, b)) if x != y]
+
+
 def insns_before(lines, i, n):
     """The n instructions before line i, nearest first (blank lines and comments skipped)."""
     found = []
@@ -481,6 +487,9 @@ def test_reflected_names():
     print("PASS: the names our classes look up at run time are checked against the base.")
 
 
+TBT_MANAGER = "com/google/android/projection/sink/navigation/GpmNaviTBTManager.smali"
+
+
 def written(insn):
     """The register an instruction writes, for the kinds the edits use, else None."""
     op, _, args = insn.partition(" ")
@@ -488,6 +497,296 @@ def written(insn):
                       "new-instance", "array-length")):
         return args.split(",")[0].strip()
     return None
+
+
+def test_hud_list_ahead():
+    found = [e for e in EDITS.get(TBT_MANAGER, []) if e.method == ".method private sendHudList()V"
+             and e.old is not None and "leafiaAheadType(III)I" in e.old]
+    check(len(found) == 1, f"turns-ahead edit: one in sendHudList, in place of the base's leafiaAheadType (found {len(found)})")
+    e = found[0]
+    insns = [l.strip() for l in e.new.splitlines() if l.strip() and not l.strip().startswith("#")]
+    regs = {written(i) for i in insns} - {None}
+    check("v1" not in regs, f"turns-ahead edit: never writes v1, the current turn type (writes {sorted(regs)})")
+    check(regs <= {"v5", "v6", "v7"},
+          f"turns-ahead edit: writes only the angle (v5), a scratch index (v6) and the exit (v7) (writes {sorted(regs)})")
+    check(insns[-1].startswith("invoke-direct {p0, v3, v4, v5, v7}") and insns[-1].endswith("aheadType(IIII)I"),
+          "turns-ahead edit: aheadType gets the event, the side, the angle and the exit number")
+    check(any(i.endswith("mAheadExit:[I") for i in insns), "turns-ahead edit: the exit number is the row's own (mAheadExit)")
+    print("PASS: the turns-ahead edit in sendHudList keeps the current turn type.")
+
+
+def test_exit_cards_at_start():
+    # start(): GPM's exit rule (leafiaNaExit) is asked once for the right exit's code, 0x51,
+    # and its answer goes to TurnFormat, so our exit cards follow the same rule as the base's.
+    found = [e for e in EDITS.get(TBT_MANAGER, []) if e.method == ".method public start()V" and e.new is not None
+             and "setExitCards(I)V" in e.new]
+    check(len(found) == 1, f"start(): one edit tells TurnFormat the exit cards (found {len(found)})")
+    insns = [l.strip() for l in found[0].new.splitlines() if l.strip()]
+    i = insns.index("const/16 v0, 0x51")
+    check(insns[i + 1] == "invoke-static {v0}, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->leafiaNaExit(I)I"
+          and insns[i + 2] == "move-result v0"
+          and insns[i + 3] == "invoke-static {v0}, Lcom/google/android/projection/sink/navigation/TurnFormat;->setExitCards(I)V",
+          "start(): leafiaNaExit(0x51)'s answer goes to TurnFormat.setExitCards")
+    print("PASS: the exit cards follow GPM's rule, asked at start().")
+
+
+def test_cluster_ahead_exit():
+    # sendClusterAhead: each row's (and the HUD's next) icon gets the row's exit number, and the card's
+    # direction comes from TurnFormat.aheadDirection, so an angle the exit doesn't fit gives none.
+    edits = [e for e in EDITS.get(TBT_MANAGER, []) if e.method == ".method private sendClusterAhead(I)V"
+             and e.old is not None and ("leafiaAheadType(III)I" in e.old or "mAheadAng" in e.old)]
+    check(len(edits) == 3, f"sendClusterAhead: three turns-ahead edits (found {len(edits)})")
+    calls = [l.strip() for e in edits for l in e.new.splitlines() if "aheadType(" in l]
+    check(sorted(calls) == sorted([
+        "invoke-direct {p0, v0, v7, v8, v9}, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->aheadType(IIII)I",
+        "invoke-direct {p0, v2, v5, v7, v8}, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->aheadType(IIII)I",
+    ]), f"sendClusterAhead: aheadType gets each row's angle and exit ({calls})")
+    for e in edits:
+        if "aheadType(" in e.new:
+            check("mAheadExit:[I" in e.new, "sendClusterAhead: the exit number is the row's own (mAheadExit)")
+    direction = [e for e in edits if "aheadType(" not in e.new]
+    check(len(direction) == 1 and "TurnFormat;->aheadDirection(III)I" in direction[0].new
+          and "invoke-static {v0, v8, v9}" in direction[0].new,
+          "sendClusterAhead: the card's direction from aheadDirection(event, angle, exit)")
+    print("PASS: the turns-ahead rows get their own exit number, the card its direction from TurnFormat.")
+
+
+def test_sideless_fork():
+    # A fork with no side: the fork icon (0xac), then the base's own sideless path (:goto_77, where
+    # it sets the direction), never the code after the edit's anchor (the ferry check). The base
+    # sets the ramp card in leafiaRamp0, which setRampDisplayType calls.
+    mgr = "Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;"
+    sig = ".method private leafiaRamp0(II)V"
+    edits = [e for e in EDITS.get(TBT_MANAGER, []) if e.method == sig]
+    check(len(edits) == 2, f"leafiaRamp0: two edits (found {len(edits)})")
+    base = f"""\
+{sig}
+    .registers 16
+
+    if-ne p2, v0, :cond_77
+
+    const/16 v0, 0xae
+
+    iput v0, p0, {mgr}->mDisplayType:I
+
+    goto :goto_77
+
+    :cond_87
+    const/16 v0, 0xb0
+
+    iput v0, p0, {mgr}->mDisplayType:I
+
+    goto :goto_19
+
+    :cond_77
+    :goto_77
+    iput v1, p0, {mgr}->mDirection:I
+
+    :goto_19
+    return-void
+.end method
+"""
+    out = apply(TBT_MANAGER, base, edits)
+    check(out is not None, "leafiaRamp0: the base's shape is found")
+    lines = insns(out) if "insns" in globals() else [l.strip() for l in out.splitlines() if l.strip()]
+    check("if-ne p2, v0, :cond_fork_center" in lines, "sideless fork: to the fork icon")
+    k = lines.index(":cond_fork_center")
+    check(lines[k + 1:k + 4] == ["const/16 v0, 0xac", f"iput v0, p0, {mgr}->mDisplayType:I", "goto :goto_77"],
+          "sideless fork: 0xac, then the base's sideless path (the direction set there)")
+    check(lines[k - 1] == "goto :goto_77", "sideless fork: placed after the base's own goto, so nothing falls into it")
+    print("PASS: a sideless fork shows 0xac and goes on as the base's sideless fork.")
+
+
+def test_ontrip_no_estpoint_and_road_name():
+    trip_edits = [e for e in EDITS.get(TBT_MANAGER, []) if e.method == ".method public onTrip(III)V"]
+    check(len(trip_edits) == 1, f"onTrip: one edit (skip the mEstPoint write), got {len(trip_edits)}")
+    skip = [e for e in trip_edits if e.old is not None and "0x800" in e.old]
+    check(len(skip) == 1, "onTrip: one edit on the 0x800 branch")
+    e = skip[0]
+    write = "iput v0, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mEstPoint:I"
+    # The anchor, then a made-up write of mEstPoint the branch skips, then the rest
+    base_trip = f"""\
+.method public onTrip(III)V
+    .registers 6
+{e.old}
+    const/4 v0, 0x1
+
+    {write}
+
+    :cond_e
+    and-int/lit16 v0, p3, 0xff
+
+    return-void
+.end method
+"""
+    out_trip = apply(TBT_MANAGER, base_trip, trip_edits)
+    check(out_trip is not None, "onTrip: applies to a method with its anchors")
+    lines = [l.strip() for l in out_trip.splitlines() if l.strip()]
+    k = lines.index("and-int/lit16 v0, p3, 0x800")
+    check(lines[k + 1:k + 3] == ["const/4 v0, 0x0", "if-eqz v0, :cond_e"],
+          "onTrip: v0 is 0 at the branch, so the mEstPoint write is always skipped")
+    kept = apply(TBT_MANAGER, base_trip, [x for x in trip_edits if x is not e])
+    kl = [l.strip() for l in kept.splitlines() if l.strip()] if kept else []
+    check(kept is not None and "const/4 v0, 0x0" not in kl, "onTrip: without that edit the branch tests the bit, so the check above can fail")
+    check(write in out_trip and "and-int/lit16 v0, p3, 0xff" in out_trip, "onTrip: the rest of the method is left as it is")
+    writers = [x.method for x in EDITS.get(TBT_MANAGER, []) if "mEstPoint" in x.new]
+    check(not writers, f"no edit writes mEstPoint: GPM's onNextTurn(32) sets it, onStatus resets it ({writers})")
+    refused(TBT_MANAGER, base_trip.replace("0x800", "0x400"), "onTrip bit mask differs", trip_edits)
+
+    turn_edits = [e for e in EDITS.get(TBT_MANAGER, [])
+                  if e.method == ".method public onNextTurn(Ljava/lang/String;IIII)V"
+                  and e.old is not None and "const/16 v0, 0x20" in e.old]
+    check(len(turn_edits) == 1 and "TurnFormat;->onNextTurn(IIII)V" in turn_edits[0].new,
+          "onNextTurn: forwards all 4 turn args (incl. turnNumber/estPoint) to TurnFormat.onNextTurn")
+    print("PASS: onTrip preserves mEstPoint from onNextTurn(32).")
+
+
+FLAG_METHOD = ".method private setDestinationDisplayType()V"
+TURN_SIDE = "Lcom/google/android/projection/proto/Protos$NavigationNextTurnEvent$TurnSide;"
+
+
+def side_number(name):
+    return f"""\
+    sget-object v1, {TURN_SIDE}->{name}:{TURN_SIDE}
+
+    invoke-virtual {{v1}}, {TURN_SIDE}->getNumber()I
+
+    move-result v1
+
+"""
+
+
+def flag_by_side(text):
+    """{(block, side): type}: the constant each side's comparison falls through to. The first
+    right and left checks are the waypoint block (mEstPoint 1), the next two the destination's."""
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    pairs = []
+    for i, l in enumerate(lines):
+        m = re.search(r"->(RIGHT|LEFT):", l)
+        if m:
+            const = next(k for k in lines[i + 1:] if k.startswith("const/16 v0, "))
+            pairs.append((m.group(1), int(const.split()[-1], 16)))
+    blocks = ["waypoint"] * 2 + ["destination"] * 2
+    return {(b, s): v for b, (s, v) in zip(blocks, pairs)} if len(pairs) == 4 else {}
+
+
+def test_waypoint_flag_sides():
+    edits = [e for e in EDITS.get(TBT_MANAGER, []) if e.method == FLAG_METHOD]
+    check(len(edits) == 2, f"setDestinationDisplayType: two edits, the right side's and the left's (found {len(edits)})")
+    mgr = "Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;"
+    # Built around the edits' own anchors: the waypoint block's right and left checks, its centre
+    # flag, then the destination block.
+    base = method(FLAG_METHOD, f"""\
+    const/16 v0, 0x70
+
+    iget v1, p0, {mgr}->mEstPoint:I
+
+    const/4 v2, 0x1
+
+    if-ne v1, v2, :cond_22
+
+""" + side_number("RIGHT") + f"""\
+    iget v2, p0, {mgr}->mTurnSide:I
+
+""" + edits[0].old + """
+    goto :goto_39
+
+    :cond_14
+""" + side_number("LEFT") + edits[1].old + """
+    goto :goto_39
+
+    :cond_1f
+    const/16 v0, 0x73
+
+    goto :goto_39
+
+    :cond_22
+""" + side_number("RIGHT") + f"""\
+    iget v2, p0, {mgr}->mTurnSide:I
+
+    if-ne v2, v1, :cond_2f
+
+    const/16 v0, 0x71
+
+    goto :goto_39
+
+    :cond_2f
+""" + side_number("LEFT") + f"""\
+    if-ne v2, v1, :cond_39
+
+    const/16 v0, 0x72
+
+    :cond_39
+    :goto_39
+    iput v0, p0, {mgr}->mDisplayType:I
+
+    const/4 v0, 0x0
+
+    iput v0, p0, {mgr}->mDirection:I
+""")
+    stock = flag_by_side(base)
+    check(stock == {("waypoint", "RIGHT"): 0x75, ("waypoint", "LEFT"): 0x74,
+                    ("destination", "RIGHT"): 0x71, ("destination", "LEFT"): 0x72},
+          f"setDestinationDisplayType: the stock shape sends 117 for a stop on the right ({stock})")
+    out = apply(TBT_MANAGER, base, edits)
+    check(out is not None, "setDestinationDisplayType: the stock shape is found")
+    got = flag_by_side(out)
+    check(got == {("waypoint", "RIGHT"): 0x74, ("waypoint", "LEFT"): 0x75,
+                  ("destination", "RIGHT"): 0x71, ("destination", "LEFT"): 0x72},
+          f"setDestinationDisplayType: a stop on the right is 116, on the left 117; destinations unchanged ({got})")
+    changed = [(x.strip(), y.strip()) for _, x, y in changed_lines(base, out)]
+    check(changed == [("const/16 v0, 0x75", "const/16 v0, 0x74"), ("const/16 v0, 0x74", "const/16 v0, 0x75")],
+          f"setDestinationDisplayType: only the two waypoint constants change ({changed})")
+    refused(TBT_MANAGER, base.replace(":cond_1f", ":cond_20"), "setDestinationDisplayType has another branch shape", edits)
+    refused(TBT_MANAGER, base.replace("const/16 v0, 0x74", "const/16 v0, 0x76"),
+            "setDestinationDisplayType's waypoint constants differ", edits)
+    print("PASS: setDestinationDisplayType: a stop on the right is 116, on the left 117 (the car's table).")
+
+
+MGR = "Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;"
+
+
+def test_destination_reached():
+    # The arrival message and a DESTINATION turn reach setDestinationDisplayType (whose flag sides
+    # the test above checks); the base's access$1200 only set the plain type 3
+    acc = ".method static synthetic access$1200(" + MGR + ")V"
+    e = [x for x in EDITS[TBT_MANAGER] if x.method == acc]
+    check(len(e) == 1, f"access$1200: one edit (found {len(e)})")
+    out = apply(TBT_MANAGER, method(acc, e[0].old), e)
+    check(out is not None and insns(out)[2:] == ["invoke-direct {p0}, " + MGR + "->setDestinationDisplayType()V", "return-void", ".end method"],
+          "access$1200 calls setDestinationDisplayType instead of setting type 3")
+    turn = ".method private setTurnDisplayType(II)V"
+    e = [x for x in EDITS[TBT_MANAGER] if x.method == turn and x.old is not None and "->STRAIGHT:" in x.old]
+    check(len(e) == 1, f"setTurnDisplayType: one DESTINATION edit (found {len(e)})")
+    out = apply(TBT_MANAGER, method(turn, e[0].old), e)
+    b = insns(out)
+    i = b.index("invoke-direct {p0}, " + MGR + "->setDestinationDisplayType()V")
+    check(b[i - 1] == "if-ne p1, v0, :cond_not_destination" and b[i + 1:i + 3] == ["return-void", ":cond_not_destination"]
+          and "->DESTINATION:" in b[i - 4], "setTurnDisplayType: a DESTINATION turn goes to setDestinationDisplayType first")
+    print("PASS: the arrival message and a DESTINATION turn reach setDestinationDisplayType.")
+
+
+def test_roundabout_dispatch():
+    # The base roundabout method is kept whole under another name; ours decides which inputs it takes
+    sig = ".method private setRoundAboutDisplayType(III)V"
+    e = [x for x in EDITS[TBT_MANAGER] if x.method == sig]
+    check(len(e) == 1 and e[0].rename == ".method private setRoundAboutDisplayTypeBase(III)V",
+          "setRoundAboutDisplayType: one edit keeping the base as setRoundAboutDisplayTypeBase")
+    base = method(sig, "    const/16 v0, 0x60\n\n    iput v0, p0, " + MGR + "->mDisplayType:I\n")
+    import hashlib
+    trial = P.Edit(sig, None, e[0].new, hashlib.sha256(base.encode()).hexdigest(), e[0].rename)
+    out = apply(TBT_MANAGER, base, [trial])
+    check(out is not None, "setRoundAboutDisplayType: wrapped when the base hashes as expected")
+    check(e[0].rename + base[len(sig):] in out, "the base method is kept whole under its new name")
+    ours = insns(out[:out.index(e[0].rename)])
+    check(ours[2:9] == ["const/16 v0, 0xd", "if-ne p1, v0, :cond_rb_base", "if-gez p3, :cond_rb_turnformat",
+                        "iget v0, p0, " + MGR + "->mTurnNumber:I", "if-lez v0, :cond_rb_turnformat",
+                        ":cond_rb_base", "invoke-direct {p0, p1, p2, p3}, " + MGR + "->setRoundAboutDisplayTypeBase(III)V"],
+          "events other than 13, and 13 with an exit number but no angle, go to the base method")
+    check(ours[9:12] == ["return-void", ":cond_rb_turnformat", ":try_start_0"] and
+          any("TurnFormat;->formatRoundabout(III)I" in l for l in ours), "the rest go to TurnFormat")
+    refused(TBT_MANAGER, base.replace("0x60", "0x61"), "the base roundabout method differs", e)
+    print("PASS: roundabouts: TurnFormat for an entry and exit with its angle or with neither; the base method for the rest.")
 
 
 def test_base_refs():
@@ -595,6 +894,14 @@ def main():
         test_connectivity_key_hooks()
         test_app_calls()
         test_reflected_names()
+        test_hud_list_ahead()
+        test_exit_cards_at_start()
+        test_cluster_ahead_exit()
+        test_sideless_fork()
+        test_ontrip_no_estpoint_and_road_name()
+        test_waypoint_flag_sides()
+        test_destination_reached()
+        test_roundabout_dispatch()
         test_base_refs()
         test_removed_methods()
     finally:

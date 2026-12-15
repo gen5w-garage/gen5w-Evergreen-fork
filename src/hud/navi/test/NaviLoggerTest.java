@@ -19,6 +19,7 @@ public class NaviLoggerTest {
         System.out.println("Running NaviLoggerTest...");
         try {
             testAllOff();
+            testCompassAfterRoute();
             testTunnelToGpm();
         } finally {
             props();
@@ -29,17 +30,118 @@ public class NaviLoggerTest {
     /**
      * Every switch unset: the hooks the navigation app calls send nothing to GPM (the tunnel
      * state) and don't start its sender, and the lane frame
-     * dropped under phone guidance stays dropped (patch_smali_test.py).
+     * dropped under phone guidance stays dropped (patch_smali_test.py). The car's compass, dropped
+     * under phone guidance, goes to the car once when the route ends.
      */
     private static void testAllOff() throws Exception {
         props();
         LaneLogger.resetTunnelForTest();
+        com.mnsoft.navi.util.NaviConfig.sProjectionRoute = true;
+        int[] trap = new int[22];
+        trap[8] = 35;
+        int[] compass = new int[] {8, 0, 90, 0, 0, 0, 0, 0};
+        int sent = com.mnsoft.navi.d.a.sCompassSent;
+        tick();
+        com.mnsoft.navi.d.a.sendClusterData(1, trap, null, null, null);
+        com.mnsoft.navi.d.a.sendClusterData(0, compass, null, null, null);
         LaneLogger.logTunnelEnterState(1);
+        route(false);
         LaneLogger.processCarLanesDistForTest(null, android.os.SystemClock.uptimeMillis() + 60000L);
         Thread.sleep(50);
         assertTrue("every switch off: no tunnel state for GPM", LaneLogger.tunnelSendCountForTest() == 0);
         assertTrue("every switch off: GPM's sender not started", !LaneLogger.carLanesSenderStartedForTest());
-        System.out.println("PASS: every switch off: nothing goes to GPM, its sender doesn't start.");
+        waitFor(4000, () -> com.mnsoft.navi.d.a.sCompassSent == sent + 1 && !LaneLogger.compassThreadForTest());
+        assertTrue("every switch off: the compass sent to the car once after the route", com.mnsoft.navi.d.a.sCompassSent == sent + 1
+                && com.mnsoft.navi.d.a.sLastInts[2] == 90);
+        assertTrue("every switch off: the compass thread ended", !LaneLogger.compassThreadForTest());
+        System.out.println("PASS: every switch off: nothing goes to GPM, its sender doesn't start; the compass is sent again after the route.");
+    }
+
+    /**
+     * The compass after a route: the latest one kept, a route starting again before the resend holds
+     * it, the route's end sends it once (not before), and with no route the frame goes straight out.
+     */
+    private static void testCompassAfterRoute() throws Exception {
+        props();
+        com.mnsoft.navi.util.NaviConfig.sProjectionRoute = false;
+        tick();
+        int sent = com.mnsoft.navi.d.a.sCompassSent;
+        int resends = LaneLogger.compassSendsForTest();
+
+        // Parked: the car's compass before the route, none during it; a second after its end, that one
+        compass(45);
+        assertTrue("no route: the car's compass goes out", com.mnsoft.navi.d.a.sCompassSent == sent + 1);
+        route(true);
+        Thread.sleep(300);
+        tick();
+        route(false);
+        assertTrue("the resend waits a second", com.mnsoft.navi.d.a.sCompassSent == sent + 1 && LaneLogger.compassThreadForTest());
+        waitFor(3000, () -> com.mnsoft.navi.d.a.sCompassSent == sent + 2 && !LaneLogger.compassThreadForTest());
+        assertTrue("parked: the compass from before the route, sent once after it", com.mnsoft.navi.d.a.sCompassSent == sent + 2
+                && com.mnsoft.navi.d.a.sLastInts[2] == 45 && LaneLogger.compassSendsForTest() == resends + 1);
+        for (int k = 0; k < 4; k++) {
+            tick();
+            Thread.sleep(400);
+        }
+        assertTrue("the resend isn't sent again", com.mnsoft.navi.d.a.sCompassSent == sent + 2);
+
+        // Moving: the compasses under the route are muted; the latest goes after it
+        route(true);
+        compass(68);
+        compass(90);
+        assertTrue("under the route: muted", com.mnsoft.navi.d.a.sCompassSent == sent + 2);
+        route(false);
+        waitFor(3000, () -> com.mnsoft.navi.d.a.sCompassSent == sent + 3 && !LaneLogger.compassThreadForTest());
+        assertTrue("the latest muted compass, once", com.mnsoft.navi.d.a.sCompassSent == sent + 3
+                && com.mnsoft.navi.d.a.sLastInts[2] == 90);
+
+        // A route again within the second: nothing, not even into the mute; its own end sends it
+        route(true);
+        route(false);
+        Thread.sleep(300);
+        route(true);
+        Thread.sleep(1500);
+        tick();
+        assertTrue("a route again within the second: nothing sent", com.mnsoft.navi.d.a.sCompassSent == sent + 3
+                && LaneLogger.compassSendsForTest() == resends + 2 && !LaneLogger.compassThreadForTest());
+        route(false);
+        waitFor(3000, () -> com.mnsoft.navi.d.a.sCompassSent == sent + 4 && !LaneLogger.compassThreadForTest());
+        assertTrue("then its end: sent", com.mnsoft.navi.d.a.sCompassSent == sent + 4);
+
+        // A route that ends while a resend waits: still one resend after the last end
+        route(true);
+        route(false);
+        Thread.sleep(300);
+        route(true);
+        Thread.sleep(500);
+        route(false);
+        waitFor(3500, () -> com.mnsoft.navi.d.a.sCompassSent == sent + 5 && !LaneLogger.compassThreadForTest());
+        Thread.sleep(1500);
+        assertTrue("two quick routes: one resend, after the second", com.mnsoft.navi.d.a.sCompassSent == sent + 5);
+        System.out.println("PASS: the compass after a route: the one from before it (parked) or the latest muted one, once, a second after the end.");
+    }
+
+    /** One of the navigation app's frequent frames (type 2), which notices the route's start and end. */
+    private static void tick() {
+        com.mnsoft.navi.d.a.sendClusterData(2, new int[] {1}, null, null, null);
+    }
+
+    private static void route(boolean on) {
+        com.mnsoft.navi.util.NaviConfig.sProjectionRoute = on;
+        tick();
+    }
+
+    private static void compass(int heading) {
+        com.mnsoft.navi.d.a.sendClusterData(0, new int[] {8, 0, heading, 0, 0, 0, 0, 0}, null, null, null);
+    }
+
+    private interface Cond {
+        boolean ok();
+    }
+
+    private static void waitFor(long ms, Cond c) throws Exception {
+        long end = System.currentTimeMillis() + ms;
+        while (!c.ok() && System.currentTimeMillis() < end) Thread.sleep(20);
     }
 
     private static boolean tunnelSends(int want) throws Exception {
