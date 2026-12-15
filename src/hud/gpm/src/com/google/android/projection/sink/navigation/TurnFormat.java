@@ -62,7 +62,7 @@ public final class TurnFormat {
     private static volatile int sSideRoadsCache = SIDE_ROADS_MAP;
     private static volatile long sLastSideRoadsCheckTime = Long.MIN_VALUE / 4;
     /** Where a code-13 frame's SIDE came from. */
-    public static final String SIDE_FROM_LANES = "lanes", SIDE_FROM_FIXED = "fixed", SIDE_FROM_NONE = "none";
+    public static final String SIDE_FROM_LANES = "lanes", SIDE_FROM_MAP = "map", SIDE_FROM_FIXED = "fixed", SIDE_FROM_NONE = "none";
 
     // Smooth distance state
     private static volatile float sCurrentPace = -1.0f; // m/s, or -1 if invalid/none
@@ -256,6 +256,96 @@ public final class TurnFormat {
     /** When the maneuver shown began (a new callback, or a new maneuver's distance rise). */
     private static volatile long sManeuverTime = Long.MIN_VALUE / 4;
 
+    // Driver-assist map feed (ADASIS V2.3 decoded by navi and forwarded over CAR_LANES)
+    private static final int MAX_ADAS_NODES = 64;
+    private static final int ADAS_MERGE_METERS = 25;
+    private static final long ADAS_FRESH_MS = 5000L;
+    private static final long ADAS_EXPIRY_MS = 60000L;
+    /**
+     * A latched junction stays latched while the phone's distance is within this of it (or the
+     * search tolerance, where that is wider): the phone's point sits a steady few tens of metres
+     * off the car's junction, and a latch dropped at the edge of the search tolerance flips the picture.
+     */
+    private static final int ADAS_LATCH_TOL_M = 80;
+    /**
+     * A horizon reset stops the feed's positions for a second or two, and the first one after it
+     * counts no metres, so the odometer misses what the car drove meanwhile. From the last packet
+     * before a reset until the odometer next advances, the car's speed carries the junctions kept
+     * across the reset along instead, for at most this long.
+     */
+    private static final long ADAS_RESET_GAP_MAX_MS = 3000L;
+    /**
+     * The phone's distance unchanged while the car covers more than this, over more than
+     * ADAS_STALE_DIST_MS, is a coarse distance (rounded to large steps, or reported rarely).
+     */
+    private static final int ADAS_STALE_DIST_M = 60;
+    private static final long ADAS_STALE_DIST_MS = 2500L;
+    /** A drop in the phone's distance of at most this between reports is a fine step. */
+    private static final int ADAS_FINE_STEP_M = 100;
+    private static final class AdasNode {
+        boolean active;
+        int horizonGen;
+        int place;
+        long lastSeenMs;
+        boolean hasCont;
+        int contDeg, contGridDeg, contFrc, contFow, contLanes, contBit;
+        int branchCount;
+        int branchMask;
+        int legMask;
+        int crossCount, crossLeftCount, crossRightCount;
+        int leftCount, leftFow, leftLanes, leftProb;
+        int rightCount, rightFow, rightLanes, rightProb;
+        int divergeSide;
+        void reset() {
+            active = false; horizonGen = 0; place = 0; lastSeenMs = 0;
+            hasCont = false; contDeg = 0; contGridDeg = 0; contFrc = 0; contFow = 0; contLanes = 0; contBit = 0;
+            branchCount = 0; branchMask = 0; legMask = 0;
+            crossCount = 0; crossLeftCount = 0; crossRightCount = 0;
+            leftCount = 0; leftFow = 0; leftLanes = 0; leftProb = 0;
+            rightCount = 0; rightFow = 0; rightLanes = 0; rightProb = 0;
+            divergeSide = 0;
+        }
+        boolean hasDivergeOnSide(int side) {
+            return side == 1 ? leftCount > 0 : (side == 2 ? rightCount > 0 : false);
+        }
+        boolean hasCrossOnSide(int side) {
+            return side == 1 ? crossLeftCount > 0 : (side == 2 ? crossRightCount > 0 : crossCount > 0);
+        }
+        int divergeFowForSide(int side) {
+            return side == 1 ? leftFow : (side == 2 ? rightFow : 0);
+        }
+        int divergeLanesForSide(int side) {
+            return side == 1 ? leftLanes : (side == 2 ? rightLanes : 0);
+        }
+    }
+    private static final AdasNode[] sAdasNodes = new AdasNode[MAX_ADAS_NODES];
+    static {
+        for (int i = 0; i < MAX_ADAS_NODES; i++) sAdasNodes[i] = new AdasNode();
+    }
+    private static int sAdasOdo = 0;
+    private static int sAdasHorizonGen = 0;
+    private static long sAdasPosTime = Long.MIN_VALUE / 4;
+    private static int sAdasMatchedManGen = Integer.MIN_VALUE;
+    private static int sAdasMatchedHorizonGen = 0;
+    private static int sAdasMatchedPlace = Integer.MIN_VALUE;
+    /** A reset has come and the odometer hasn't advanced since: when that gap began, the time and metres carried so far, and the metres the kept junctions have moved. */
+    private static boolean sAdasGapOpen = false;
+    private static long sAdasGapStart = 0;
+    private static long sAdasGapTime = 0;
+    private static float sAdasGapM = 0.0f;
+    private static int sAdasGapShift = 0;
+    /** This guidance has shown a coarse phone distance; each maneuver then needs a fine step before a junction is searched for. */
+    private static boolean sAdasCoarseSeen = false;
+    /** The current maneuver's distance has changed from a value that wasn't stale. */
+    private static boolean sAdasDistFine = false;
+    /** The phone's distance as last reported has gone stale, and the car's odometer when it was first reported. */
+    private static boolean sAdasDistStale = false;
+    private static int sAdasDistOdo = 0;
+    private static long sAdasDistTime = 0;
+    /** The latched junction was fitted, or has fitted again, with the distance moving finely. */
+    private static boolean sAdasLatchFine = false;
+    private static volatile Boolean sAdasClusterOverrideForTest = null;
+
     // The last turn frame sent, to drop repeats
     private static int sLastType = Integer.MIN_VALUE, sLastSide, sLastDistErr, sLastCombi, sLastScale, sLastBar, sLastBarErr;
     private static float sLastDir, sLastDist;
@@ -396,10 +486,16 @@ public final class TurnFormat {
         sDistJump = false;
         sHold = null;
         sHoldSince = 0;
+        sAdasMatchedManGen = Integer.MIN_VALUE;
+        sAdasMatchedHorizonGen = 0;
+        sAdasMatchedPlace = Integer.MIN_VALUE;
+        sAdasCoarseSeen = false;
+        sAdasDistFine = false;
+        sAdasDistStale = false;
         clearReadingsLocked();
     }
 
-    /** Disconnect / teardown: cancel timers, reset turn state, and clear any bar left on the cluster. */
+    /** Disconnect / teardown: cancel timers, reset turn state, clear ADAS horizon and any bar left on the cluster. */
     public static synchronized void onDisconnect(NavigationCluster cluster) {
         try {
             if (sRerouteRunnable != null && sHandler != null) {
@@ -410,6 +506,7 @@ public final class TurnFormat {
             }
             sRerouteRunnable = null;
             clearRouteState();
+            clearAdasHorizonLocked();
             resetStopOrder();
             clearTrap(cluster);
         } catch (Throwable t) {
@@ -788,6 +885,74 @@ public final class TurnFormat {
         return isArHudEnabled();
     }
 
+    /** The driver-assist junction feed in the turn view: with ar_hud. */
+    public static boolean isAdasClusterEnabled() {
+        Boolean ov = sAdasClusterOverrideForTest;
+        if (ov != null) return ov.booleanValue();
+        return isArHudEnabled();
+    }
+
+    /** For tests: whether the maneuver is latched to a car junction. */
+    public static synchronized boolean adasLatchedForTest() {
+        return sAdasMatchedManGen == sManeuverGen && sAdasMatchedPlace != Integer.MIN_VALUE;
+    }
+
+    /** For tests: the latched junction's distance ahead by the car's odometer (Integer.MIN_VALUE: none). */
+    public static synchronized int adasLatchedAheadForTest() {
+        return adasLatchedForTest() ? sAdasMatchedPlace - sAdasOdo : Integer.MIN_VALUE;
+    }
+
+    private static void clearAdasHorizonLocked() {
+        sAdasOdo = 0;
+        sAdasPosTime = Long.MIN_VALUE / 4;
+        sAdasMatchedManGen = Integer.MIN_VALUE;
+        sAdasMatchedHorizonGen = 0;
+        sAdasMatchedPlace = Integer.MIN_VALUE;
+        sAdasGapOpen = false;
+        for (int i = 0; i < MAX_ADAS_NODES; i++) sAdasNodes[i].reset();
+    }
+
+    /** The junctions kept from before a reset, and a latch on one, m metres nearer. */
+    private static void shiftKeptAdasNodesLocked(int m) {
+        if (m == 0) return;
+        for (int i = 0; i < MAX_ADAS_NODES; i++) {
+            AdasNode n = sAdasNodes[i];
+            if (n.active && n.horizonGen != sAdasHorizonGen) n.place -= m;
+        }
+        if (sAdasMatchedPlace != Integer.MIN_VALUE && sAdasMatchedHorizonGen != sAdasHorizonGen) sAdasMatchedPlace -= m;
+    }
+
+    /** While a reset's gap is open: the metres at the car's speed since they were last taken, onto the kept junctions. */
+    private static void bridgeAdasGapLocked(long nowMs) {
+        if (!sAdasGapOpen) return;
+        long end = Math.min(nowMs, sAdasGapStart + ADAS_RESET_GAP_MAX_MS);
+        if (end <= sAdasGapTime) return;
+        float v = effectiveSpeedMps(nowMs);
+        if (v > 0.0f) sAdasGapM += v * (end - sAdasGapTime) / 1000.0f;
+        sAdasGapTime = end;
+        int shift = Math.round(sAdasGapM);
+        shiftKeptAdasNodesLocked(shift - sAdasGapShift);
+        sAdasGapShift = shift;
+    }
+
+    /** The odometer advances again: the metres it counted itself are taken back off the gap's. */
+    private static void closeAdasGapLocked(int counted, long nowMs) {
+        if (!sAdasGapOpen) return;
+        bridgeAdasGapLocked(nowMs);
+        shiftKeptAdasNodesLocked(Math.max(0, sAdasGapShift - counted) - sAdasGapShift);
+        sAdasGapOpen = false;
+    }
+
+    /** Clockwise degrees (0..359) to nearest 22.5-degree cluster grid; non-zero branches avoid collapsing to 0. */
+    public static int snapGrid225(int degCw, boolean isBranch) {
+        int d = ((degCw % 360) + 360) % 360;
+        int g = roundaboutExitDir(d);
+        if (isBranch && g == 0 && d != 0) {
+            return d <= 180 ? 22 : 338;
+        }
+        return g;
+    }
+
     /** Cluster SIDE bit for a 22.5-degree grid direction from ROUNDABOUT_EXIT_DIRS (0 if 180). */
     public static int sideBitForGridAngle(int gridDeg) {
         int d = roundaboutExitDir(gridDeg);
@@ -800,6 +965,231 @@ public final class TurnFormat {
             }
         }
         return 0;
+    }
+
+    public static synchronized void onAdasPacket(int[] adas) {
+        onAdasPacket(adas, now());
+    }
+
+    public static synchronized void onAdasPacket(int[] adas, long nowMs) {
+        if (adas == null || adas.length < 7) return;
+        int odo = adas[0];
+        int gen = adas[5];
+        int count = adas[6];
+        if (gen <= 0 || sAdasHorizonGen <= 0 || odo < sAdasOdo
+                || (sAdasPosTime > 0 && nowMs - sAdasPosTime > ADAS_EXPIRY_MS)) {
+            clearAdasHorizonLocked();
+            sAdasHorizonGen = gen;
+        }
+        if (odo > sAdasOdo) closeAdasGapLocked(odo - sAdasOdo, nowMs);
+        if (gen != sAdasHorizonGen) {
+            // Preserve the actively latched node across a continuous-odometer horizon reset
+            // so the cluster does not blink mid-approach while the engine rebuilds stubs.
+            for (int i = 0; i < MAX_ADAS_NODES; i++) {
+                AdasNode n = sAdasNodes[i];
+                boolean keepLatched = sAdasMatchedManGen == sManeuverGen
+                        && sAdasMatchedHorizonGen > 0
+                        && sAdasMatchedPlace != Integer.MIN_VALUE
+                        && n.active && n.branchCount > 0 && n.horizonGen == sAdasMatchedHorizonGen
+                        && Math.abs(n.place - sAdasMatchedPlace) <= ADAS_MERGE_METERS;
+                if (!keepLatched) n.reset();
+            }
+            sAdasHorizonGen = gen;
+            if (!sAdasGapOpen && sAdasPosTime > 0) {
+                sAdasGapOpen = true;
+                sAdasGapStart = odo > sAdasOdo ? nowMs : sAdasPosTime;
+                sAdasGapTime = sAdasGapStart;
+                sAdasGapM = 0.0f;
+                sAdasGapShift = 0;
+            }
+        }
+        // The first position of a feed, or of a new odometer: how far the car has come since the
+        // phone's last distance starts here
+        if (sAdasPosTime <= 0) sAdasDistOdo = odo;
+        sAdasOdo = odo;
+        sAdasPosTime = nowMs;
+        // Prune nodes well behind the vehicle
+        for (int i = 0; i < MAX_ADAS_NODES; i++) {
+            AdasNode n = sAdasNodes[i];
+            if (n.active && n.place < odo - 40) n.reset();
+        }
+        if (adas.length < 7 + count * 7) count = (adas.length - 7) / 7;
+        for (int s = 0; s < count; s++) {
+            int b = 7 + s * 7;
+            int place = adas[b];
+            int subPath = adas[b + 2];
+            int relProb = adas[b + 3];
+            int angByte = adas[b + 4] & 0xff;
+            int frc = (adas[b + 5] >> 4) & 0x0f;
+            int fow = adas[b + 5] & 0x0f;
+            int lanes = adas[b + 6];
+            if (subPath != 8 && relProb == 0) continue; // joining/merging behind
+            int degCw = Math.round(angByte * 360.0f / 256.0f) % 360;
+            int grid = snapGrid225(degCw, subPath != 8);
+            int bit = sideBitForGridAngle(grid);
+            if (subPath != 8 && (bit == 0 || bit == 1)) continue; // 0 deg or ~180 deg behind draws nothing
+
+            int slot = -1;
+            int bestDist = ADAS_MERGE_METERS + 1;
+            for (int i = 0; i < MAX_ADAS_NODES; i++) {
+                AdasNode cand = sAdasNodes[i];
+                if (!cand.active || cand.horizonGen != gen) continue;
+                int dist = Math.abs(cand.place - place);
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    slot = i;
+                }
+            }
+            if (slot < 0) {
+                int oldest = -1;
+                for (int i = 0; i < MAX_ADAS_NODES; i++) {
+                    if (!sAdasNodes[i].active) { slot = i; break; }
+                    if (sAdasNodes[i].horizonGen != gen
+                            && sAdasMatchedManGen == sManeuverGen
+                            && sAdasMatchedPlace != Integer.MIN_VALUE
+                            && Math.abs(sAdasNodes[i].place - sAdasMatchedPlace) <= ADAS_MERGE_METERS) {
+                        continue;
+                    }
+                    if (oldest < 0 || sAdasNodes[i].lastSeenMs < sAdasNodes[oldest].lastSeenMs) oldest = i;
+                }
+                if (slot < 0) slot = oldest >= 0 ? oldest : 0;
+                sAdasNodes[slot].reset();
+                sAdasNodes[slot].active = true;
+                sAdasNodes[slot].horizonGen = gen;
+                sAdasNodes[slot].place = place;
+            }
+            AdasNode node = sAdasNodes[slot];
+            node.lastSeenMs = nowMs;
+            if (subPath == 8) {
+                node.place = place;
+                node.hasCont = true;
+                node.contDeg = degCw;
+                node.contGridDeg = grid;
+                node.contFrc = frc;
+                node.contFow = fow;
+                node.contLanes = lanes;
+                node.contBit = bit;
+            } else {
+                if ((node.branchMask & bit) == 0) {
+                    node.branchCount++;
+                    node.branchMask |= bit;
+                }
+                if (degCw > 0 && degCw <= 60) {
+                    node.rightCount++;
+                    if (relProb >= node.rightProb) {
+                        node.rightProb = relProb;
+                        node.rightFow = fow;
+                        node.rightLanes = lanes;
+                    }
+                } else if (degCw >= 300 && degCw < 360) {
+                    node.leftCount++;
+                    if (relProb >= node.leftProb) {
+                        node.leftProb = relProb;
+                        node.leftFow = fow;
+                        node.leftLanes = lanes;
+                    }
+                } else {
+                    node.crossCount++;
+                    if (degCw > 60 && degCw < 180) {
+                        node.crossRightCount++;
+                    } else if (degCw > 180 && degCw < 300) {
+                        node.crossLeftCount++;
+                    }
+                }
+                if (node.crossCount == 0 && node.rightCount > 0 && node.leftCount == 0) {
+                    node.divergeSide = 2;
+                } else if (node.crossCount == 0 && node.leftCount > 0 && node.rightCount == 0) {
+                    node.divergeSide = 1;
+                } else {
+                    node.divergeSide = 0;
+                }
+            }
+            node.legMask = node.contBit | node.branchMask;
+        }
+    }
+
+    private static AdasNode matchAdasNodeLocked(int googleM, int manGen, int baseEvent) {
+        if (!isAdasClusterEnabled() || googleM < 0 || sAdasPosTime <= 0 || now() - sAdasPosTime > ADAS_FRESH_MS) {
+            return null;
+        }
+        bridgeAdasGapLocked(now());
+        int tol = Math.max(40, Math.round(0.05f * googleM));
+        int latchTol = Math.max(tol, ADAS_LATCH_TOL_M);
+        if (sAdasMatchedManGen == manGen && sAdasMatchedPlace != Integer.MIN_VALUE) {
+            AdasNode fallback = null;
+            for (int i = 0; i < MAX_ADAS_NODES; i++) {
+                AdasNode n = sAdasNodes[i];
+                if (!n.active || n.branchCount == 0 || Math.abs(n.place - sAdasMatchedPlace) > ADAS_MERGE_METERS) {
+                    continue;
+                }
+                if (n.horizonGen == sAdasHorizonGen) {
+                    int ahead = n.place - sAdasOdo;
+                    if (ahead >= -40 && Math.abs(ahead - googleM) <= latchTol) {
+                        sAdasMatchedPlace = n.place;
+                        sAdasMatchedHorizonGen = sAdasHorizonGen;
+                        if (sAdasDistFine && Math.abs(ahead - googleM) <= tol) sAdasLatchFine = true;
+                        return n;
+                    }
+                } else if (n.horizonGen == sAdasMatchedHorizonGen && fallback == null) {
+                    fallback = n;
+                }
+            }
+            if (fallback != null) {
+                int ahead = fallback.place - sAdasOdo;
+                if (ahead >= -40 && Math.abs(ahead - googleM) <= latchTol) {
+                    sAdasMatchedPlace = fallback.place;
+                    return fallback;
+                }
+            }
+            sAdasMatchedManGen = Integer.MIN_VALUE;
+            sAdasMatchedHorizonGen = 0;
+            sAdasMatchedPlace = Integer.MIN_VALUE;
+        }
+        if (baseEvent == 14 && googleM == 0) {
+            return null;
+        }
+        if (sAdasCoarseSeen && !sAdasDistFine) {
+            return null;
+        }
+        int fitSlot = -1;
+        int fitCount = 0;
+        for (int i = 0; i < MAX_ADAS_NODES; i++) {
+            AdasNode n = sAdasNodes[i];
+            if (!n.active || n.branchCount == 0 || n.horizonGen != sAdasHorizonGen) continue;
+            int ahead = n.place - sAdasOdo;
+            if (ahead < -25) continue;
+            if (Math.abs(ahead - googleM) <= tol) {
+                fitSlot = i;
+                fitCount++;
+            }
+        }
+        if (fitCount == 1 && fitSlot >= 0) {
+            sAdasLatchFine = sAdasDistFine;
+            sAdasMatchedManGen = manGen;
+            sAdasMatchedHorizonGen = sAdasHorizonGen;
+            sAdasMatchedPlace = sAdasNodes[fitSlot].place;
+            return sAdasNodes[fitSlot];
+        }
+        return null;
+    }
+
+    private static int adasEffectiveEvent(int event, int side, AdasNode node, boolean baseInside, boolean baseFreeway) {
+        if (node == null || !node.hasDivergeOnSide(side)) return event;
+        int fow = node.divergeFowForSide(side);
+        int dLanes = node.divergeLanesForSide(side);
+        if (event == 8 || event == 9 || (event == 3 && baseInside && (baseFreeway || node.contFrc == 1))) {
+            if (fow == 5) return 8;
+            if (fow == 3 || (fow == 1 && dLanes >= 2 && node.contLanes >= 2)) return 9;
+        }
+        return event;
+    }
+
+    private static int adasEffectiveSide(int event, int side, AdasNode node) {
+        if (side == 1 || side == 2) return side;
+        if (node != null && node.divergeSide > 0 && (event == 8 || event == 9)) {
+            return node.divergeSide;
+        }
+        return side;
     }
 
     /** The car's distance unit (eg.car.dist_unit). */
@@ -1215,6 +1605,32 @@ public final class TurnFormat {
                 // Only this update's dump and callback describe the step this distance is for
                 if (!sStepLanesTaken) dropStepLanesLocked();
             }
+            if (distJump || sMeters < 0) {
+                sAdasDistFine = false;
+                sAdasDistStale = false;
+                sAdasDistOdo = sAdasOdo;
+                sAdasDistTime = now();
+            } else {
+                if (!sAdasDistStale && sAdasOdo - sAdasDistOdo > ADAS_STALE_DIST_M
+                        && now() - sAdasDistTime > ADAS_STALE_DIST_MS) {
+                    // The car has moved on and the phone's distance hadn't: it is rounded to coarse
+                    // steps or comes rarely, and a junction it fitted before a fine step may not be the phone's
+                    sAdasDistStale = true;
+                    sAdasCoarseSeen = true;
+                    sAdasDistFine = false;
+                    if (!sAdasLatchFine) {
+                        sAdasMatchedManGen = Integer.MIN_VALUE;
+                        sAdasMatchedHorizonGen = 0;
+                        sAdasMatchedPlace = Integer.MIN_VALUE;
+                    }
+                }
+                if (meters != sMeters) {
+                    if (!sAdasDistStale && meters < sMeters && sMeters - meters <= ADAS_FINE_STEP_M) sAdasDistFine = true;
+                    sAdasDistStale = false;
+                    sAdasDistOdo = sAdasOdo;
+                    sAdasDistTime = now();
+                }
+            }
             sMeters = meters;
             sDisplayDist = displayDist;
             sDisplayUnit = displayUnit;
@@ -1238,8 +1654,8 @@ public final class TurnFormat {
                         sCurrentPace = pace;
                         sRecentSpeed = sRecentSpeed < 0.0f ? pace : (sRecentSpeed * 0.7f + pace * 0.3f);
                         // The car's speed unit is checked (and its file written or deleted) only for
-                        // what uses that speed: the AR distance
-                        boolean useCarSpeed = isArHudEnabled();
+                        // what uses that speed: the AR distance and the car's map
+                        boolean useCarSpeed = isArHudEnabled() || isAdasClusterEnabled();
                         if (useCarSpeed) ensureSpeedUnitLoaded();
                         if (useCarSpeed && sCarSpeedTime > 0 && n - sCarSpeedTime >= 0
                                 && n - sCarSpeedTime <= CAR_SPEED_VALIDATE_FRESH_MS
@@ -1527,13 +1943,20 @@ public final class TurnFormat {
             // Status 1 = navigating, 3 = rerouting
             if (status != 1 && status != 3) {
                 clearRouteState();
+                clearAdasHorizonLocked();
                 endStopOrder();
                 // Not guiding: the bar is left alone (the car's own guidance sets its own)
                 if (sLastTrapSent > 0) clearTrap(sCluster);
                 sTrapBar = 0;
             } else if (status != 1) {
                 cancelSmooth();
-                // Rerouting: the step's lanes go; the new route's come with its next dump and callback
+                // Rerouting: the junction matched for the old route isn't kept for the new one,
+                // even when its next maneuver is the same kind at nearly the same distance
+                sAdasMatchedManGen = Integer.MIN_VALUE;
+                sAdasMatchedHorizonGen = 0;
+                sAdasMatchedPlace = Integer.MIN_VALUE;
+                sAdasLatchFine = false;
+                // ... nor the step's lanes: the new route's come with its next dump and callback
                 clearStepLanesLocked();
             }
         } catch (Throwable t) {  
@@ -2243,10 +2666,16 @@ public final class TurnFormat {
             }
 
             int m = displayMetersLocked();
-            int event = sCurrentEvent >= 0 && sEffEvent >= 0 ? sEffEvent : sCurrentEvent;
-            int side = sCurrentSide;
+            int baseEvent = sCurrentEvent >= 0 && sEffEvent >= 0 ? sEffEvent : sCurrentEvent;
+            int baseSide = sCurrentSide;
+            int baseWindow = windowFor(baseEvent);
+            boolean baseFreeway = freewayFor(baseEvent);
+            boolean baseInside = inWindow(m, baseWindow);
+            AdasNode adasNode = matchAdasNodeLocked(m, sManeuverGen, baseEvent);
+            int event = adasEffectiveEvent(baseEvent, baseSide, adasNode, baseInside, baseFreeway);
+            int side = adasEffectiveSide(event, baseSide, adasNode);
 
-            int window = windowFor(event);
+            int window = baseInside ? windowFor(event) : baseWindow;
             boolean freeway = freewayFor(event);
 
             // Frames not to show yet: a new maneuver before its distance; the next maneuver's distance
@@ -2278,14 +2707,25 @@ public final class TurnFormat {
 
             // Before the turn's window: a flat card (the car's own where GPM's icon is another
             // picture), distance in the car's steps, no bar. Inside it the display starts at once.
-            boolean inside = inWindow(m, window);
+            boolean inside = baseInside && inWindow(m, window);
             sInWindow = inside;
             if (!inside) {
                 sWindowStarted = false;
                 sBarSpanMeters = 0;
             }
             if (!inside) {
-                if (sCurrentEvent >= 0 && displayType >= 64) {
+                if (adasNode != null && adasNode.branchCount > 0) {
+                    if (event == 8 && (side == 1 || side == 2) && adasNode.hasDivergeOnSide(side)) {
+                        sOutDisplayType = exitCard(side);
+                    } else if (event == 9 && (side == 1 || side == 2) && adasNode.hasDivergeOnSide(side)) {
+                        sOutDisplayType = (side == 2) ? 144 : 145;
+                    } else if (event == 14 && (adasNode.divergeSide == 1 || adasNode.divergeSide == 2)) {
+                        sOutDisplayType = (adasNode.divergeSide == 2) ? 146 : 148;
+                    } else if (sCurrentEvent >= 0 && displayType >= 64) {
+                        if (sEffCard > 0) sOutDisplayType = sEffCard;
+                        else if (sEffIcon > 0) sOutDisplayType = sEffIcon;
+                    }
+                } else if (sCurrentEvent >= 0 && displayType >= 64) {
                     if (sEffCard > 0) sOutDisplayType = sEffCard;
                     else if (sEffIcon > 0) sOutDisplayType = sEffIcon;
                 }
@@ -2514,6 +2954,24 @@ public final class TurnFormat {
             boolean keepStraight = outType == 13 && outDir == 0.0f && keepStraightLocked(event, side);
             if (keepStraight) {
                 // none
+            } else if (adasNode != null && adasNode.branchCount > 0) {
+                if (sOutDisplayType == 13 && (event == 2 || event == 14)) {
+                    sOutSideStreet = adasNode.legMask;
+                    sOutSideFrom = SIDE_FROM_MAP;
+                } else if (sOutDisplayType == 13 && (event == 4 || event == 5)) {
+                    if (adasNode.hasCrossOnSide(side)) {
+                        sOutSideStreet = adasNode.legMask;
+                        sOutSideFrom = SIDE_FROM_MAP;
+                    }
+                } else if (sOutDisplayType == 13 && event == 3) {
+                    if (adasNode.hasDivergeOnSide(side) || adasNode.hasCrossOnSide(side)) {
+                        sOutSideStreet = adasNode.legMask;
+                        sOutSideFrom = SIDE_FROM_MAP;
+                    } else if (side == 1 || side == 2) {
+                        sOutSideStreet = side == 2 ? SLIGHT_SIDE_STREET_RIGHT : SLIGHT_SIDE_STREET_LEFT;
+                        sOutSideFrom = SIDE_FROM_FIXED;
+                    }
+                }
             } else if (event == 3 && outType == 13 && (side == 1 || side == 2)) {
                 // A slight turn (or a keep that bends): the road it leaves drawn going on straight,
                 // the turn's own leg beside it (bits 0 and 2 right, 0 and 13 left; as the car's exit view 17)
@@ -3069,6 +3527,10 @@ public final class TurnFormat {
         sArSmoothForTest = enabled;
     }
 
+    public static void setAdasEnabledForTest(Boolean enabled) {
+        sAdasClusterOverrideForTest = enabled;
+    }
+
     public static void resetFlagCachesForTest() {
         sLastArHudCheckTime = Long.MIN_VALUE / 4;
         sLastSettingsCheckTime = Long.MIN_VALUE / 4;
@@ -3145,6 +3607,8 @@ public final class TurnFormat {
         sSmoothLastDist = -1.0f;
         sSmoothLastScale = -1;
         sSmoothLastBar = -1;
+        clearAdasHorizonLocked();
+        sAdasClusterOverrideForTest = null;
     }
 
     public static void setMockNowForTest(Long nowMs) {

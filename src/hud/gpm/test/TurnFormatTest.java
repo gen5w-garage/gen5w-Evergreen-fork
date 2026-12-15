@@ -708,6 +708,10 @@ public class TurnFormatTest {
         testRoundaboutExitGrid();
         testSlightTurnSideStreets();
         testRepeatsDropped();
+        testAdasFeedReplay();
+        testAdasLatchAndCoarseDistance();
+        testAdasRerouteAndUnmappedRoad();
+        testAdasResetGap();
         testSideRoads();
         testStopOrder();
 
@@ -2707,7 +2711,7 @@ public class TurnFormatTest {
         }
         assertTrue("A wrong unit isn't trusted after 60 reports", !TurnFormat.isCarSpeedUnitOkForTest());
 
-        // ar_hud off: nothing uses the car's speed, so it isn't checked and its
+        // ar_hud off and the car's map off: nothing uses the car's speed, so it isn't checked and its
         // file is neither written nor deleted
         java.io.File dir = new java.io.File(System.getProperty("java.io.tmpdir"), "speed-unit-" + System.nanoTime());
         dir.mkdirs();
@@ -2715,6 +2719,7 @@ public class TurnFormatTest {
         try {
             TurnFormat.setSpeedUnitDirForTest(dir);
             TurnFormat.setArHudFlagForTest(false);
+            TurnFormat.setAdasEnabledForTest(Boolean.FALSE);
             TurnFormat.resetTrapForTest();
             TurnFormat.onNextTurn(4, 1, 270);
             feedReports(300000L, 900, 20.0f, 72, 20);
@@ -2744,6 +2749,7 @@ public class TurnFormatTest {
             unitFile.delete();
             dir.delete();
             TurnFormat.setSpeedUnitDirForTest(new java.io.File("/proc/evergreen-speed-unit-cannot-write"));
+            TurnFormat.setAdasEnabledForTest(null);
             TurnFormat.setArHudFlagForTest(true);
         }
         TurnFormat.resetTrapForTest();
@@ -3526,6 +3532,943 @@ public class TurnFormatTest {
         System.out.println("PASS: Smooth Distance (EVERGREEN-AR-SMOOTH) test suite passed.");
     }
 
+    private static int[] adasPacket(int odo, int gen, int[]... stubs) {
+        int[] p = new int[7 + stubs.length * 7];
+        p[0] = odo;
+        p[1] = 10;
+        p[2] = 1;
+        p[3] = 1;
+        p[4] = 2;
+        p[5] = gen;
+        p[6] = stubs.length;
+        for (int i = 0; i < stubs.length; i++) {
+            System.arraycopy(stubs[i], 0, p, 7 + i * 7, 7);
+        }
+        return p;
+    }
+
+    private static int[] stub(int place, int ahead, int subPath, int relProb, int angleByte, int frc, int fow, int lanes) {
+        return new int[]{place, ahead, subPath, relProb, angleByte, (frc << 4) | fow, lanes};
+    }
+
+    private static File resolveAdasFixture() {
+        File f = new File("test/fixtures/adas-replay.tsv");
+        if (f.isFile()) return f;
+        f = new File("src/hud/gpm/test/fixtures/adas-replay.tsv");
+        assertTrue("missing adas-replay.tsv fixture", f.isFile());
+        return f;
+    }
+
+    private static byte[] decodeHexBytes(String hex) {
+        byte[] b = new byte[hex.length() / 2];
+        for (int i = 0; i < b.length; i++) {
+            b[i] = (byte) Integer.parseInt(hex.substring(2 * i, 2 * i + 2), 16);
+        }
+        return b;
+    }
+
+    /** Replay each section of adas-replay.tsv through a V2.3 decoder into TurnFormat. */
+    private static void replayRecordedAdasSections() throws Exception {
+        java.io.BufferedReader br = new java.io.BufferedReader(new java.io.FileReader(resolveAdasFixture()));
+        String line;
+        String section = null;
+        int odo = 0, lastPosOff = 0, posFrc = 0, posFow = 0, posLanes = 0, hGen = 1;
+        int[][] stubBuf = new int[16][7];
+        int stubCount = 0;
+        long baseTime = 2000000L;
+        int curEvent = -1, curSide = -1;
+        int rampCrossingMatches = 0;
+        int freewayForkMatchCount = 0;
+        int freewayExitCardCount = 0;
+        int freewayExitOptionACount = 0;
+        int freewayCrossingMatches = 0;
+        int streetZeroSideChecks = 0;
+        int coarseUnlatchedChecks = 0, coarseFineMatches = 0;
+
+        while ((line = br.readLine()) != null) {
+            line = line.trim();
+            if (line.length() == 0 || line.startsWith("#")) continue;
+            String[] p = line.split("\\s+");
+            if ("section".equals(p[0])) {
+                section = p[1];
+                baseTime += 50000L;
+                odo = 0; lastPosOff = 0; posFrc = 0; posFow = 0; posLanes = 0; hGen = 1;
+                stubCount = 0; curEvent = -1; curSide = -1;
+                TurnFormat.setMockNowForTest(baseTime);
+                TurnFormat.resetTrapForTest();
+                TurnFormat.setArHudFlagForTest(true);
+                TurnFormat.setAdasEnabledForTest(true);
+                TurnFormat.onStatus(1);
+                continue;
+            }
+            if (section == null) continue;
+            long nowMs = baseTime + Long.parseLong(p[0]);
+            TurnFormat.setMockNowForTest(nowMs);
+            String kind = p[1];
+            if ("adas".equals(kind)) {
+                int typ = Integer.parseInt(p[2]);
+                byte[] b = decodeHexBytes(p[3]);
+                if (typ == 0x31) {
+                    int posOff = (b[0] & 0xff) | ((b[1] & 0x1f) << 8);
+                    int posPath = ((b[1] >> 5) & 0x07) | ((b[2] & 0x03) << 3);
+                    if (posPath == 8) {
+                        if (stubCount > 0) {
+                            int[] pkt = new int[7 + stubCount * 7];
+                            pkt[0] = odo; pkt[1] = lastPosOff; pkt[2] = posFrc; pkt[3] = posFow; pkt[4] = posLanes;
+                            pkt[5] = hGen; pkt[6] = stubCount;
+                            for (int i = 0; i < stubCount; i++) System.arraycopy(stubBuf[i], 0, pkt, 7 + i * 7, 7);
+                            TurnFormat.onAdasPacket(pkt, nowMs);
+                            stubCount = 0;
+                        }
+                        odo += posOff;
+                        lastPosOff = posOff;
+                        posFrc = (b[5] >> 3) & 0x07;
+                        posFow = ((b[5] >> 6) & 0x03) | ((b[6] & 0x03) << 2);
+                        posLanes = (b[6] >> 2) & 0x0f;
+                        int[] pkt = new int[]{odo, lastPosOff, posFrc, posFow, posLanes, hGen, 0};
+                        TurnFormat.onAdasPacket(pkt, nowMs);
+                    }
+                } else if (typ == 0x32) {
+                    int segPath = ((b[1] >> 5) & 0x07) | ((b[2] & 0x07) << 3);
+                    if (segPath == 0) {
+                        hGen++;
+                        stubCount = 0;
+                        int[] pkt = new int[]{odo, lastPosOff, posFrc, posFow, posLanes, hGen, 0};
+                        TurnFormat.onAdasPacket(pkt, nowMs);
+                    }
+                } else if (typ == 0x33) {
+                    int stubPath = ((b[1] >> 5) & 0x07) | ((b[2] & 0x07) << 3);
+                    if (stubPath == 8 && stubCount < 16) {
+                        int off = (b[0] & 0xff) | ((b[1] & 0x1f) << 8);
+                        int subPath = ((b[2] >> 5) & 0x07) | ((b[3] & 0x07) << 3);
+                        int relProb = (b[3] >> 3) & 0x1f;
+                        int frc = b[4] & 0x07;
+                        int turnAngle = b[5] & 0xff;
+                        int fow = b[6] & 0x0f;
+                        int lanes = (b[6] >> 4) & 0x0f;
+                        stubBuf[stubCount][0] = odo - lastPosOff + off;
+                        stubBuf[stubCount][1] = off - lastPosOff;
+                        stubBuf[stubCount][2] = subPath;
+                        stubBuf[stubCount][3] = relProb;
+                        stubBuf[stubCount][4] = turnAngle;
+                        stubBuf[stubCount][5] = (frc << 4) | fow;
+                        stubBuf[stubCount][6] = lanes;
+                        stubCount++;
+                    }
+                }
+            } else if ("status".equals(kind)) {
+                TurnFormat.onStatus(Integer.parseInt(p[2]));
+            } else if ("speed".equals(kind)) {
+                TurnFormat.onVehicleSpeed(Integer.parseInt(p[2]), Integer.parseInt(p[3]) == 1);
+            } else if ("nav".equals(kind)) {
+                TurnFormat.onRawManeuver(Integer.parseInt(p[2]), Integer.parseInt(p[3]), Integer.parseInt(p[4]));
+            } else if ("turn".equals(kind)) {
+                curEvent = Integer.parseInt(p[2]);
+                curSide = Integer.parseInt(p[3]);
+                TurnFormat.onNextTurn(curEvent, curSide, Integer.parseInt(p[4]));
+            } else if ("dist".equals(kind)) {
+                if (stubCount > 0) {
+                    int[] pkt = new int[7 + stubCount * 7];
+                    pkt[0] = odo; pkt[1] = lastPosOff; pkt[2] = posFrc; pkt[3] = posFow; pkt[4] = posLanes;
+                    pkt[5] = hGen; pkt[6] = stubCount;
+                    for (int i = 0; i < stubCount; i++) System.arraycopy(stubBuf[i], 0, pkt, 7 + i * 7, 7);
+                    TurnFormat.onAdasPacket(pkt, nowMs);
+                    stubCount = 0;
+                }
+                int meters = Integer.parseInt(p[2]);
+                int disp = Integer.parseInt(p[3]);
+                int unit = Integer.parseInt(p[4]);
+                TurnFormat.onNextTurnDistance(meters, disp, unit);
+                if (curEvent < 0) continue;
+                int dt = curEvent == 14 ? 65 : (curEvent == 8 ? (curSide == 2 ? 81 : 82) : (curSide == 2 ? 67 : 70));
+                int scale = unit == 6 ? 3 : 2;
+                float distArg = scale == 3 ? (disp / 1000.0f) : (disp / 1000.0f);
+                TurnFormat.formatTBT(dt, 0, 0.0f, distArg, scale, 0);
+                int outType = TurnFormat.getTbtDisplayType();
+                float outDir = TurnFormat.getTbtDirection();
+                int outSide = TurnFormat.getTbtSideStreet();
+                // Never guess exits/forks for ordinary street turns with no branches
+                if ("ramp-crossing-and-streets".equals(section)) {
+                    if (curEvent == 4 && curSide == 2 && meters >= 100 && meters <= 145 && outSide == 0x0811) {
+                        assertEquals("ramp crossing renders 13 @ 90", 13, outType);
+                        assertEquals("ramp crossing dir 90", 90.0f, outDir);
+                        rampCrossingMatches++;
+                    } else if ((curEvent == 4 || curEvent == 5) && meters > 180) {
+                        assertEquals("ordinary street turn keeps SIDE=0", 0, outSide);
+                        streetZeroSideChecks++;
+                    }
+                    if (curEvent == 14) {
+                        assertTrue("crossing never produces diverge card 146/148", outType != 146 && outType != 148);
+                    }
+                } else if ("freeway-fork-exit-and-crossing".equals(section)) {
+                    if (curEvent == 14 && meters >= 200 && meters <= 280 && outSide == 0x0003) {
+                        assertEquals("straight at freeway fork renders 13 @ 0", 13, outType);
+                        assertEquals("straight at freeway fork dir 0", 0.0f, outDir);
+                        freewayForkMatchCount++;
+                    } else if (curEvent == 8 && curSide == 2 && meters > 1770) {
+                        assertEquals("off-ramp R outside window -> card 164", 164, outType);
+                        freewayExitCardCount++;
+                    } else if (curEvent == 8 && curSide == 2 && meters <= 1770 && meters >= 1000) {
+                        assertEquals("off-ramp R inside Option A -> 17", 17, outType);
+                        assertEquals("off-ramp R inside Option A dir 90", 90.0f, outDir);
+                        freewayExitOptionACount++;
+                    } else if (curEvent == 4 && curSide == 2 && meters >= 110 && meters <= 145 && outSide == 0x0811) {
+                        assertEquals("freeway exit crossing renders 13 @ 90", 13, outType);
+                        freewayCrossingMatches++;
+                    }
+                } else if ("coarse-distance-forks".equals(section)) {
+                    // A phone distance in 0.1 mi steps above 0.2 mi, then in 100 ft steps
+                    if ((curEvent == 9 || curEvent == 8) && curSide == 1 && unit == 4) {
+                        assertTrue("coarse steps fit no junction at " + meters, !TurnFormat.adasLatchedForTest());
+                        coarseUnlatchedChecks++;
+                    } else if ((curEvent == 9 || curEvent == 8) && curSide == 1 && meters <= 244 && meters >= 30) {
+                        assertTrue("fine steps fit the junction at " + meters, TurnFormat.adasLatchedForTest());
+                        assertEquals("fork or exit left at " + meters, curEvent == 9 ? 25 : 18, outType);
+                        assertEquals("fork or exit left dir 270 at " + meters, 270.0f, outDir);
+                        coarseFineMatches++;
+                    }
+                }
+            }
+        }
+        br.close();
+        assertTrue("ramp-crossing section saw 0x0811 crossing", rampCrossingMatches > 0);
+        assertTrue("ramp-crossing section checked street turns keep SIDE=0", streetZeroSideChecks > 0);
+        assertTrue("freeway section saw STRAIGHT diverge at fork", freewayForkMatchCount > 0);
+        assertTrue("freeway section saw OFF_RAMP R card 164 before window", freewayExitCardCount > 0);
+        assertTrue("freeway section saw OFF_RAMP R Option A 17 in window", freewayExitOptionACount > 0);
+        assertTrue("freeway section saw 0x0811 crossing after exit", freewayCrossingMatches > 0);
+        assertTrue("coarse section checked its coarse steps", coarseUnlatchedChecks >= 40);
+        assertTrue("coarse section saw the junctions fitted in fine steps", coarseFineMatches >= 15);
+    }
+
+    /** A slight right at distance m with the car's odometer at odo: the frame's type. */
+    private static int slightRightAt(long t, int odo, int gen, int m) {
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onAdasPacket(adasPacket(odo, gen), t);
+        TurnFormat.onNextTurnDistance(m, m, 5);
+        TurnFormat.formatTBT(66, 0, 0.0f, m, 3, 0);
+        return TurnFormat.getTbtDisplayType();
+    }
+
+    private static long adasStart(long t) {
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.resetTrapForTest();
+        TurnFormat.setArHudFlagForTest(true);
+        TurnFormat.setAdasEnabledForTest(true);
+        TurnFormat.onStatus(2);
+        TurnFormat.onStatus(1);
+        TurnFormat.onVehicleSpeed(100, true);
+        return t;
+    }
+
+    /**
+     * A latched junction stays latched while the phone's distance is within 80 m of it, so the
+     * picture doesn't flip at the edge of the search tolerance; and a phone distance that stands
+     * still while the car moves (rounded to coarse steps) fits no junction until it moves finely.
+     */
+    /**
+     * After a reroute the junction match starts again from the phone's new distance, and a turn
+     * where the car's map has no junction (a road it lacks) gets exactly the pictures it gets
+     * without the feed.
+     */
+    private static void testAdasRerouteAndUnmappedRoad() throws Exception {
+        System.out.println("Testing the junction match after a reroute and where the car's map has no junction...");
+        long t = adasStart(9000000L);
+        TurnFormat.onAdasPacket(adasPacket(1000, 41,
+                stub(1300, 300, 8, 21, 0, 1, 1, 4),
+                stub(1300, 300, 9, 9, 8, 1, 5, 1)), t);
+        TurnFormat.onNextTurn(3, 2, -1);
+        assertEquals("before the reroute: the car's exit", 17, slightRightAt(t, 1000, 41, 300));
+        assertTrue("before the reroute: latched", TurnFormat.adasLatchedForTest());
+
+        // The phone reroutes; its new route's slight right is 600 m on, where the car's horizon has
+        // no junction (the old one is 280 m ahead, then passed): nothing fits
+        TurnFormat.onStatus(3);
+        TurnFormat.onStatus(1);
+        TurnFormat.onNextTurn(3, 2, -1);
+        for (int m = 600; m >= 300; m -= 20) {
+            int type = slightRightAt(t + 1000L + (600 - m) * 50L, 1020 + 600 - m, 41, m);
+            assertTrue("after the reroute, " + m + " m to the new turn: not latched", !TurnFormat.adasLatchedForTest());
+            assertTrue("after the reroute, " + m + " m: never the old junction's exit", type != 17);
+        }
+
+        // The car's horizon now has the new route's junction: the match starts again
+        long t2 = t + 20000L;
+        TurnFormat.onAdasPacket(adasPacket(1320, 42,
+                stub(1600, 280, 8, 21, 0, 1, 1, 4),
+                stub(1600, 280, 9, 9, 8, 1, 5, 1)), t2);
+        slightRightAt(t2, 1320, 42, 280);
+        slightRightAt(t2 + 1000L, 1340, 42, 260);
+        assertTrue("the new route's junction: latched", TurnFormat.adasLatchedForTest());
+        assertEquals("the new route's junction: the exit", 17, slightRightAt(t2 + 2000L, 1360, 42, 240));
+
+        // The phone reroutes onto the same kind of maneuver 50 m past the old junction: within the
+        // latch's 80 m, not the match's 40 m, and its distance not jumping up by more than 40 m. The
+        // old junction doesn't carry over, before it, as the car passes it, or after
+        long t3 = adasStart(t2 + 30000L);
+        TurnFormat.onAdasPacket(adasPacket(1000, 44,
+                stub(1300, 300, 8, 21, 0, 1, 1, 4),
+                stub(1300, 300, 9, 9, 8, 1, 5, 1)), t3);
+        TurnFormat.onNextTurn(3, 2, -1);
+        assertEquals("the old route: the car's exit", 17, slightRightAt(t3, 1000, 44, 300));
+        assertTrue("the old route: latched", TurnFormat.adasLatchedForTest());
+        TurnFormat.onStatus(3);
+        TurnFormat.onStatus(1);
+        TurnFormat.onNextTurn(3, 2, -1);
+        for (int odo = 1020; odo <= 1320; odo += 10) {
+            int m = 1350 - odo;
+            int type = slightRightAt(t3 + 1000L + (odo - 1020) * 50L, odo, 44, m);
+            assertTrue("rerouted 50 m past the old junction, " + m + " m: not latched", !TurnFormat.adasLatchedForTest());
+            assertTrue("rerouted 50 m past the old junction, " + m + " m: never its exit", type != 17);
+        }
+
+        // A turn where the car's map has nothing near (junctions 300 m before and 400 m after it):
+        // the same pictures, metre by metre, as with the feed off
+        int[] off = unmappedTurn(t2 + 60000L, false);
+        int[] on = unmappedTurn(t2 + 120000L, true);
+        for (int k = 0; k < on.length; k++) {
+            assertEquals("no junction of the car's map at the turn, " + (500 - k * 20) + " m: as without the feed", off[k], on[k]);
+        }
+        assertEquals("no junction of the car's map at the turn, near: the phone's own slight right", 13, on[on.length - 1]);
+        System.out.println("PASS: junction match after a reroute and on a road the car's map lacks");
+    }
+
+    private static int[] unmappedTurn(long t, boolean feed) {
+        adasStart(t);
+        TurnFormat.setAdasEnabledForTest(feed);
+        TurnFormat.onAdasPacket(adasPacket(5000, 43,
+                stub(5200, 200, 8, 21, 0, 1, 1, 4),
+                stub(5200, 200, 9, 9, 8, 1, 5, 1),
+                stub(5900, 900, 8, 21, 0, 1, 1, 4),
+                stub(5900, 900, 9, 9, 8, 1, 5, 1)), t);
+        TurnFormat.onNextTurn(3, 2, -1);
+        int[] types = new int[25];
+        for (int k = 0; k < types.length; k++) {
+            int m = 500 - k * 20;
+            types[k] = slightRightAt(t + k * 1000L, 5000 + 500 - m, 43, m);
+            assertTrue("no junction at the turn, " + m + " m: not latched", !TurnFormat.adasLatchedForTest());
+        }
+        TurnFormat.setAdasEnabledForTest(true);
+        return types;
+    }
+
+    private static void testAdasLatchAndCoarseDistance() throws Exception {
+        System.out.println("Testing the junction latch's tolerance and coarse phone distances...");
+        // The car's exit 45 m before the phone's point: fits at 900 m (tolerance 45), and stays
+        long t = adasStart(3000000L);
+        TurnFormat.onAdasPacket(adasPacket(1000, 31,
+                stub(1855, 855, 8, 21, 0, 1, 1, 4),
+                stub(1855, 855, 9, 9, 8, 1, 5, 1)), t);
+        TurnFormat.onNextTurn(3, 2, -1);
+        slightRightAt(t, 1000, 31, 900);
+        assertTrue("45 m off at 900 m: latched", TurnFormat.adasLatchedForTest());
+        for (int m = 880; m >= 20; m -= 20) {
+            t += 1000L;
+            int type = slightRightAt(t, 1900 - m, 31, m);
+            assertTrue("45 m off: still latched at " + m, TurnFormat.adasLatchedForTest());
+            if (m <= 400) assertEquals("45 m off: the exit's picture at " + m, 17, type);
+        }
+        // The phone's distance runs away from the junction: more than 80 m off lets it go
+        t = adasStart(t + 20000L);
+        TurnFormat.onAdasPacket(adasPacket(1000, 32,
+                stub(1300, 300, 8, 21, 0, 1, 1, 4),
+                stub(1300, 300, 9, 9, 8, 1, 5, 1)), t);
+        TurnFormat.onNextTurn(3, 2, -1);
+        assertEquals("fits at 300 m: the exit", 17, slightRightAt(t, 1000, 32, 300));
+        assertEquals("80 m off: still the exit", 17, slightRightAt(t + 1000L, 1100, 32, 280));
+        assertEquals("81 m off: let go, the phone's own slight right", 13, slightRightAt(t + 2000L, 1101, 32, 280));
+        assertTrue("81 m off: not latched", !TurnFormat.adasLatchedForTest());
+
+        // A phone distance in 161 m steps: it stands at 1609 while the car covers 70 m
+        t = adasStart(t + 20000L);
+        TurnFormat.onAdasPacket(adasPacket(2000, 33,
+                stub(3600, 1600, 8, 21, 0, 1, 1, 4),
+                stub(3600, 1600, 9, 9, 8, 1, 5, 1)), t);
+        TurnFormat.onNextTurn(3, 2, -1);
+        slightRightAt(t, 2000, 33, 1609);
+        assertTrue("first report: fits", TurnFormat.adasLatchedForTest());
+        slightRightAt(t + 3000L, 2030, 33, 1609);
+        assertTrue("the same distance 30 m and 3 s on: still fits", TurnFormat.adasLatchedForTest());
+        slightRightAt(t + 3100L, 2030, 33, 1609);
+        slightRightAt(t + 5000L, 2070, 33, 1609);
+        assertTrue("the same distance 70 m and 5 s on: coarse, let go", !TurnFormat.adasLatchedForTest());
+        slightRightAt(t + 8000L, 2161, 33, 1448);
+        assertTrue("the next step: no junction searched for", !TurnFormat.adasLatchedForTest());
+        slightRightAt(t + 9000L, 2180, 33, 1448);
+        assertTrue("within a step: none", !TurnFormat.adasLatchedForTest());
+        // steps that are never repeated, each 161 m and several seconds after the last
+        slightRightAt(t + 20000L, 2795, 33, 805);
+        slightRightAt(t + 27000L, 2956, 33, 644);
+        assertTrue("a step with no repeat: none", !TurnFormat.adasLatchedForTest());
+        slightRightAt(t + 34000L, 3117, 33, 483);
+        assertEquals("the last coarse step, 322 m: the phone's own slight right", 13, slightRightAt(t + 41000L, 3278, 33, 322));
+        assertEquals("322 m to 305 m a second later, a fine step: the exit", 17, slightRightAt(t + 42000L, 3295, 33, 305));
+        assertEquals("305 m to 274 m: the exit", 17, slightRightAt(t + 43000L, 3326, 33, 274));
+        assertEquals("and stays", 17, slightRightAt(t + 44000L, 3388, 33, 212));
+        // The next maneuver of this guidance starts unproven: its first report fits nothing
+        TurnFormat.onAdasPacket(adasPacket(3700, 33,
+                stub(4000, 300, 8, 21, 0, 1, 1, 4),
+                stub(4000, 300, 9, 9, 8, 1, 5, 1)), t + 50000L);
+        TurnFormat.onNextTurn(8, 2, -1);
+        slightRightAt(t + 50000L, 3700, 33, 300);
+        assertTrue("next maneuver, first report: none", !TurnFormat.adasLatchedForTest());
+        slightRightAt(t + 51000L, 3720, 33, 280);
+        assertTrue("next maneuver, a fine step: fits", TurnFormat.adasLatchedForTest());
+        // A large drop is not a fine step, though it came soon after the report before it
+        TurnFormat.onAdasPacket(adasPacket(4100, 33,
+                stub(4270, 170, 8, 21, 0, 1, 1, 4),
+                stub(4270, 170, 9, 9, 8, 1, 5, 1)), t + 60000L);
+        TurnFormat.onNextTurn(3, 2, -1);
+        slightRightAt(t + 60000L, 4100, 33, 300);
+        slightRightAt(t + 61000L, 4120, 33, 150);
+        assertTrue("a 150 m drop: not a fine step, none fitted", !TurnFormat.adasLatchedForTest());
+        slightRightAt(t + 62000L, 4130, 33, 140);
+        assertTrue("then 10 m: fine, fits", TurnFormat.adasLatchedForTest());
+        // A new guidance starts clean
+        t = adasStart(t + 80000L);
+        TurnFormat.onAdasPacket(adasPacket(5000, 34,
+                stub(5300, 300, 8, 21, 0, 1, 1, 4),
+                stub(5300, 300, 9, 9, 8, 1, 5, 1)), t);
+        TurnFormat.onNextTurn(3, 2, -1);
+        assertEquals("new guidance, first report: the exit", 17, slightRightAt(t, 5000, 34, 300));
+        // Two seconds between reports at speed (70 m) is not coarse
+        slightRightAt(t + 2000L, 5070, 34, 230);
+        assertEquals("70 m in 2 s: still the exit", 17, slightRightAt(t + 4000L, 5140, 34, 160));
+        // A late report (100 m and 4 s on) doesn't let go of a junction fitted in fine steps
+        assertEquals("a late report: still the exit", 17, slightRightAt(t + 8000L, 5240, 34, 60));
+        assertTrue("a late report: still latched", TurnFormat.adasLatchedForTest());
+        // A stopped car's unchanged distance is not coarse
+        for (int k = 9; k <= 19; k++) slightRightAt(t + 1000L * k, 5240, 34, 60);
+        assertTrue("stopped: still latched", TurnFormat.adasLatchedForTest());
+        // Reports 80 m and 4 s apart, none repeated: coarse too
+        t = adasStart(t + 100000L);
+        TurnFormat.onAdasPacket(adasPacket(9000, 36,
+                stub(9400, 400, 8, 21, 0, 1, 1, 4),
+                stub(9400, 400, 9, 9, 8, 1, 5, 1)), t);
+        TurnFormat.onNextTurn(3, 2, -1);
+        slightRightAt(t, 9000, 36, 400);
+        assertTrue("first report: fits", TurnFormat.adasLatchedForTest());
+        slightRightAt(t + 4000L, 9080, 36, 320);
+        assertTrue("80 m and 4 s on with nothing between: coarse, let go", !TurnFormat.adasLatchedForTest());
+        slightRightAt(t + 8000L, 9160, 36, 240);
+        assertTrue("and again: none", !TurnFormat.adasLatchedForTest());
+        // The feed starting during a guidance, with the car parked and its odometer wherever it is:
+        // that is no distance covered
+        t = adasStart(t + 200000L);
+        TurnFormat.onVehicleSpeed(0, true);
+        TurnFormat.onNextTurn(3, 2, -1);
+        TurnFormat.onNextTurnDistance(300, 300, 5);
+        TurnFormat.setMockNowForTest(t + 3000L);
+        TurnFormat.onNextTurnDistance(300, 300, 5);
+        TurnFormat.onAdasPacket(adasPacket(53000, 35,
+                stub(53300, 300, 8, 21, 0, 1, 1, 4),
+                stub(53300, 300, 9, 9, 8, 1, 5, 1)), t + 3000L);
+        slightRightAt(t + 6000L, 53000, 35, 300);
+        assertTrue("the feed's first odometer: fits, not a coarse distance", TurnFormat.adasLatchedForTest());
+        slightRightAt(t + 7000L, 53010, 35, 290);
+        assertTrue("and a fine step on: still fits", TurnFormat.adasLatchedForTest());
+        TurnFormat.setAdasEnabledForTest(false);
+        TurnFormat.setMockNowForTest(null);
+        System.out.println("PASS: the junction latch's tolerance and coarse phone distances.");
+    }
+
+    /**
+     * An exit latched 45 m beyond the phone's point, driven up to at 25 m/s until the phone says
+     * 300 m (345 m ahead by the odometer, then 1600): the time of that last odometer advance.
+     */
+    private static long gapApproach(long t, int gen, boolean speedTrusted) {
+        t = adasStart(t);
+        if (speedTrusted) {
+            TurnFormat.onNextTurn(4, 1, 270);
+            t = feedReports(t, 3000, 25.0f, 90, TurnFormat.CAR_SPEED_VALIDATE_WINDOW + 1);
+        }
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onVehicleSpeed(90, true);
+        TurnFormat.onAdasPacket(adasPacket(1000, gen,
+                stub(1945, 945, 8, 21, 0, 1, 1, 4),
+                stub(1945, 945, 9, 9, 8, 1, 5, 1)), t);
+        TurnFormat.onNextTurn(3, 2, -1);
+        slightRightAt(t, 1000, gen, 900);
+        for (int m = 875; m >= 300; m -= 25) {
+            t += 1000L;
+            slightRightAt(t, 1900 - m, gen, m);
+        }
+        assertEquals("the approach: latched 345 m ahead", 345, TurnFormat.adasLatchedAheadForTest());
+        return t;
+    }
+
+    private static void adasResetAt(long t, int odo, int gen) {
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onAdasPacket(adasPacket(odo, gen), t);
+    }
+
+    /**
+     * A horizon reset leaves the odometer standing for a second or two and its first position
+     * counts nothing: the junction kept across it is carried along at the car's speed meanwhile,
+     * so it stays where it is; only then, only with a speed, for a bounded time from the last
+     * packet before the reset, and without moving the new horizon's junctions.
+     */
+    private static void testAdasResetGap() throws Exception {
+        System.out.println("Testing the odometer's gap at a horizon reset...");
+        // 1.5 s at 25 m/s: 38 m the odometer never counts
+        long t = gapApproach(4000000L, 41, true);
+        adasResetAt(t + 500L, 1600, 42);
+        assertEquals("1.5 s of silence: still the exit", 17, slightRightAt(t + 1500L, 1600, 42, 262));
+        assertEquals("1.5 s at 25 m/s: 38 m nearer", 307, TurnFormat.adasLatchedAheadForTest());
+        assertEquals("the odometer advances again: still the exit", 17, slightRightAt(t + 2000L, 1612, 42, 250));
+        assertEquals("its own 12 m are not counted twice", 295, TurnFormat.adasLatchedAheadForTest());
+        assertEquals("and on", 17, slightRightAt(t + 2500L, 1625, 42, 237));
+        assertEquals("from there the odometer alone", 282, TurnFormat.adasLatchedAheadForTest());
+
+        // Standing still adds nothing
+        t = gapApproach(t + 100000L, 43, true);
+        TurnFormat.onVehicleSpeed(0, true);
+        adasResetAt(t + 500L, 1600, 44);
+        slightRightAt(t + 1500L, 1600, 44, 300);
+        assertEquals("stopped through the reset: where it was", 345, TurnFormat.adasLatchedAheadForTest());
+        slightRightAt(t + 5000L, 1600, 44, 300);
+        assertEquals("and stays", 345, TurnFormat.adasLatchedAheadForTest());
+
+        // A speed that isn't trusted adds nothing
+        t = gapApproach(t + 100000L, 45, false);
+        adasResetAt(t + 500L, 1600, 46);
+        slightRightAt(t + 1500L, 1600, 46, 270);
+        assertEquals("no trusted speed: where it was", 345, TurnFormat.adasLatchedAheadForTest());
+
+        // No reset: the odometer's word stands, however long it was silent
+        t = gapApproach(t + 100000L, 47, true);
+        slightRightAt(t + 1500L, 1600, 47, 270);
+        assertEquals("no reset: where it was", 345, TurnFormat.adasLatchedAheadForTest());
+
+        // The silence is bridged for 3 s at most
+        t = gapApproach(t + 100000L, 48, true);
+        adasResetAt(t + 500L, 1600, 49);
+        slightRightAt(t + 2500L, 1600, 49, 240);
+        assertEquals("2.5 s: 63 m", 282, TurnFormat.adasLatchedAheadForTest());
+        slightRightAt(t + 4000L, 1600, 49, 200);
+        assertEquals("4 s: the 75 m of 3 s", 270, TurnFormat.adasLatchedAheadForTest());
+
+        // A position with its own metres straight after the reset: nothing was lost, nothing added
+        t = gapApproach(t + 100000L, 50, true);
+        adasResetAt(t + 250L, 1600, 51);
+        slightRightAt(t + 500L, 1613, 51, 287);
+        assertEquals("13 m counted in 0.5 s: only those", 332, TurnFormat.adasLatchedAheadForTest());
+
+        // The reset's packet brings the last position's metres itself: the gap starts there
+        t = gapApproach(t + 100000L, 57, true);
+        adasResetAt(t + 500L, 1612, 58);
+        slightRightAt(t + 1500L, 1612, 58, 262);
+        assertEquals("1 s since the reset's own advance: 25 m nearer", 308, TurnFormat.adasLatchedAheadForTest());
+        slightRightAt(t + 2000L, 1625, 58, 250);
+        assertEquals("the odometer advances again: 50 m in the 2 s", 295, TurnFormat.adasLatchedAheadForTest());
+
+        // Stopped for a while before the reset, then pulling away: only the time since the last
+        // packet before the reset counts, not the time stood
+        t = gapApproach(t + 100000L, 59, true);
+        TurnFormat.onVehicleSpeed(0, true);
+        for (int k = 1; k <= 10; k++) slightRightAt(t + 1000L * k, 1600, 59, 300);
+        adasResetAt(t + 10500L, 1600, 60);
+        TurnFormat.setMockNowForTest(t + 10600L);
+        TurnFormat.onVehicleSpeed(18, true);
+        slightRightAt(t + 11500L, 1600, 60, 296);
+        assertEquals("5 m/s, 1.5 s after the last packet before the reset: 8 m", 337, TurnFormat.adasLatchedAheadForTest());
+
+        // A second reset before the odometer advances: one gap, from before the first
+        t = gapApproach(t + 100000L, 52, true);
+        adasResetAt(t + 500L, 1600, 53);
+        slightRightAt(t + 900L, 1600, 53, 277);
+        assertEquals("0.9 s after the last packet: 23 m nearer", 322, TurnFormat.adasLatchedAheadForTest());
+        adasResetAt(t + 1000L, 1600, 54);
+        assertEquals("two resets in 1.5 s: still the exit", 17, slightRightAt(t + 1500L, 1600, 54, 262));
+        assertEquals("two resets in 1.5 s: 38 m nearer", 307, TurnFormat.adasLatchedAheadForTest());
+        slightRightAt(t + 4000L, 1600, 54, 200);
+        assertEquals("and the 3 s are counted once, from before the first", 270, TurnFormat.adasLatchedAheadForTest());
+
+        // The new horizon's own junction comes with a fresh offset: it takes over where it is
+        // and is not moved
+        t = gapApproach(t + 100000L, 55, true);
+        adasResetAt(t + 500L, 1600, 56);
+        TurnFormat.setMockNowForTest(t + 1500L);
+        TurnFormat.onAdasPacket(adasPacket(1600, 56,
+                stub(1897, 297, 8, 21, 0, 1, 1, 4),
+                stub(1897, 297, 9, 9, 8, 1, 5, 1)), t + 1500L);
+        assertEquals("the new horizon's exit, 10 m short of the kept one", 17, slightRightAt(t + 1500L, 1600, 56, 262));
+        assertEquals("the new one, as the feed places it", 297, TurnFormat.adasLatchedAheadForTest());
+        slightRightAt(t + 3000L, 1600, 56, 225);
+        assertEquals("the odometer still silent: the new one unmoved", 297, TurnFormat.adasLatchedAheadForTest());
+        slightRightAt(t + 3500L, 1612, 56, 212);
+        assertEquals("the odometer advances: the new one unmoved", 285, TurnFormat.adasLatchedAheadForTest());
+        TurnFormat.setAdasEnabledForTest(false);
+        TurnFormat.setMockNowForTest(null);
+        System.out.println("PASS: the odometer's gap at a horizon reset.");
+    }
+
+    private static void testAdasFeedReplay() throws Exception {
+        long t = 900000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.resetTrapForTest();
+        TurnFormat.setArHudFlagForTest(true);
+        TurnFormat.setAdasEnabledForTest(true);
+        TurnFormat.onStatus(1);
+
+        // 1. Grid snapping & SIDE bits
+        assertEquals("6 deg branch snaps to 22 deg grid", 22, TurnFormat.snapGrid225(6, true));
+        assertEquals("11 deg branch snaps to 22 deg grid", 22, TurnFormat.snapGrid225(11, true));
+        assertEquals("340 deg branch snaps to 338 deg grid", 338, TurnFormat.snapGrid225(340, true));
+        assertEquals("86 deg snaps to 90 deg grid", 90, TurnFormat.snapGrid225(86, true));
+        assertEquals("270 deg bit", 0x0800, TurnFormat.sideBitForGridAngle(270));
+        assertEquals("90 deg bit", 0x0010, TurnFormat.sideBitForGridAngle(90));
+        assertEquals("0 deg bit", 0x0001, TurnFormat.sideBitForGridAngle(0));
+        assertEquals("338 deg bit", 0x4000, TurnFormat.sideBitForGridAngle(338));
+
+        // 2. Left exit (340 deg = byte 242, fow=5, 1 lane off 2) at 1987 m ahead
+        TurnFormat.onAdasPacket(adasPacket(1000, 1,
+                stub(2987, 1987, 8, 21, 0, 1, 5, 2),
+                stub(2987, 1987, 9, 9, 242, 1, 5, 1)), t);
+        // Phone's SLIGHT_TURN L -> promoted to EXIT_LEFT (18) inside freeway window; card 165 outside Option A (once inside slight-turn window? No: before 483 m street window it does NOT promote!)
+        TurnFormat.onNextTurn(8, 1, -1); // OFF_RAMP L
+        TurnFormat.onNextTurnDistance(1987, 12, 2);
+        TurnFormat.formatTBT(82, 0, 0.0f, 1.2f, 2, 0);
+        assertEquals("left exit outside window card 165", 165, TurnFormat.getTbtDisplayType());
+        TurnFormat.onAdasPacket(adasPacket(1500, 1), t + 500L);
+        TurnFormat.onNextTurnDistance(1487, 9, 2);
+        TurnFormat.formatTBT(82, 0, 0.0f, 0.9f, 2, 0);
+        assertEquals("left exit Option A inside window -> 18", 18, TurnFormat.getTbtDisplayType());
+        assertEquals("left exit Option A dir -> 270", 270.0f, TurnFormat.getTbtDirection());
+
+        // 3. Freeway fork (fow=3, 2 lanes + 2 lanes, 356 deg + 6 deg) at 260 m
+        t += 2000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onAdasPacket(adasPacket(3210, 2,
+                stub(3470, 260, 8, 21, 253, 1, 3, 2),
+                stub(3456, 246, 9, 9, 4, 1, 3, 2)), t);
+        TurnFormat.onNextTurn(14, 3, -1);
+        TurnFormat.onNextTurnDistance(260, 200, 5);
+        TurnFormat.formatTBT(65, 0, 0.0f, 200.0f, 3, 0);
+        assertEquals("STRAIGHT at fork -> 13 @ 0", 13, TurnFormat.getTbtDisplayType());
+        assertEquals("STRAIGHT at fork -> dir 0", 0.0f, TurnFormat.getTbtDirection());
+        assertEquals("STRAIGHT at fork -> SIDE 0x0003", 0x0003, TurnFormat.getTbtSideStreet());
+        // Taking slight right at fork within its window promotes to Fork (25 @ 90 in Option A)
+        TurnFormat.onNextTurn(3, 2, -1);
+        TurnFormat.onNextTurnDistance(260, 200, 5);
+        TurnFormat.formatTBT(66, 0, 0.0f, 200.0f, 3, 0);
+        assertEquals("fork inside Option A -> 25", 25, TurnFormat.getTbtDisplayType());
+        assertEquals("fork inside Option A dir -> 90", 90.0f, TurnFormat.getTbtDirection());
+        // FORK R at distant 1900 m renders card 144 before window
+        TurnFormat.onAdasPacket(adasPacket(1556, 3,
+                stub(3470, 1914, 8, 21, 253, 1, 3, 2),
+                stub(3456, 1900, 9, 9, 4, 1, 3, 2)), t + 100L);
+        TurnFormat.onNextTurn(9, 2, -1);
+        TurnFormat.onNextTurnDistance(1900, 12, 2);
+        TurnFormat.formatTBT(78, 0, 0.0f, 1.2f, 2, 0);
+        assertEquals("fork outside window -> card 144", 144, TurnFormat.getTbtDisplayType());
+
+        // 4. Freeway OFF_RAMP R (11 deg = byte 8, fow=5, 1 lane off 5) -> card 164 / Option A 17
+        t += 2000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onAdasPacket(adasPacket(7195, 4,
+                stub(9163, 1968, 8, 21, 252, 1, 1, 5),
+                stub(9163, 1968, 9, 9, 8, 1, 5, 1)), t);
+        TurnFormat.onNextTurn(8, 2, -1);
+        TurnFormat.onNextTurnDistance(2005, 12, 2);
+        TurnFormat.formatTBT(81, 0, 0.0f, 1.2f, 2, 0);
+        assertEquals("off-ramp R outside window -> card 164", 164, TurnFormat.getTbtDisplayType());
+        TurnFormat.onAdasPacket(adasPacket(8000, 4), t + 500L);
+        TurnFormat.onNextTurnDistance(1163, 7, 2);
+        TurnFormat.formatTBT(81, 0, 0.0f, 0.7f, 2, 0);
+        assertEquals("off-ramp R inside Option A -> 17", 17, TurnFormat.getTbtDisplayType());
+
+        // 5. Blocker: phone side must match branch side (no opposite-side promotion/demotion)
+        t += 2000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onAdasPacket(adasPacket(1000, 5,
+                stub(1200, 200, 8, 21, 0, 1, 1, 4),
+                stub(1200, 200, 9, 9, 8, 1, 5, 1)), t); // right-only fow=5 exit
+        TurnFormat.onNextTurn(9, 1, -1); // phone says FORK L
+        TurnFormat.onNextTurnDistance(200, 200, 5);
+        TurnFormat.formatTBT(77, 0, 0.0f, 200.0f, 3, 0);
+        assertEquals("FORK L past right-only fow=5 stays FORK 25", 25, TurnFormat.getTbtDisplayType());
+        assertEquals("FORK L past right-only fow=5 keeps left 270", 270.0f, TurnFormat.getTbtDirection());
+        TurnFormat.onAdasPacket(adasPacket(1000, 6,
+                stub(1200, 200, 8, 21, 0, 1, 1, 4),
+                stub(1200, 200, 9, 9, 242, 1, 3, 2)), t + 100L); // left-only fow=3 branch
+        TurnFormat.onNextTurn(8, 2, -1); // phone says OFF_RAMP R
+        TurnFormat.onNextTurnDistance(200, 200, 5);
+        TurnFormat.formatTBT(81, 0, 0.0f, 200.0f, 3, 0);
+        assertEquals("OFF_RAMP R past left-only fow=3 stays EXIT 17", 17, TurnFormat.getTbtDisplayType());
+        assertEquals("OFF_RAMP R past left-only fow=3 keeps right 90", 90.0f, TurnFormat.getTbtDirection());
+
+        // 6. Mutant-killer checks:
+        // M1 (freshness) + packet-gap pool clear + onStatus(2) route end
+        t += 2000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onAdasPacket(adasPacket(5000, 7,
+                stub(5140, 140, 8, 21, 1, 4, 1, 2),
+                stub(5134, 134, 9, 4, 61, 4, 1, 2),
+                stub(5128, 128, 9, 4, 192, 4, 1, 2)), t);
+        TurnFormat.onNextTurn(4, 2, -1);
+        TurnFormat.onNextTurnDistance(134, 450, 3);
+        TurnFormat.formatTBT(67, 0, 0.0f, 450.0f, 3, 0);
+        assertEquals("fresh 4-way crossing sets SIDE 0x0811", 0x0811, TurnFormat.getTbtSideStreet());
+        TurnFormat.setMockNowForTest(t + 6000L);
+        TurnFormat.formatTBT(67, 0, 0.0f, 450.0f, 3, 0);
+        assertEquals("stale >5s ADAS clears SIDE=0 (kills no-freshness)", 0, TurnFormat.getTbtSideStreet());
+        // Packet after 10 min gap with same horizon gen does not revive old node
+        t += 600000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onAdasPacket(adasPacket(5000, 7), t);
+        TurnFormat.formatTBT(67, 0, 0.0f, 450.0f, 3, 0);
+        assertEquals("10-min gap packet clears old horizon pool", 0, TurnFormat.getTbtSideStreet());
+        // onStatus(2) clears horizon
+        t += 1000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onAdasPacket(adasPacket(5000, 8,
+                stub(5134, 134, 8, 21, 0, 4, 1, 2),
+                stub(5134, 134, 9, 4, 61, 4, 1, 2)), t);
+        TurnFormat.onStatus(2);
+        TurnFormat.onStatus(1);
+        TurnFormat.onNextTurn(4, 2, -1);
+        TurnFormat.onNextTurnDistance(134, 450, 3);
+        TurnFormat.formatTBT(67, 0, 0.0f, 450.0f, 3, 0);
+        assertEquals("route end status=2 clears ADAS horizon", 0, TurnFormat.getTbtSideStreet());
+
+        // M2 (tol-400) & uniqueness: 200 m offset doesn't match at 150 m; two nodes 50 m apart don't match
+        t += 2000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onAdasPacket(adasPacket(1000, 9,
+                stub(1350, 350, 8, 21, 0, 4, 1, 2),
+                stub(1350, 350, 9, 4, 61, 4, 1, 2)), t);
+        TurnFormat.onNextTurn(4, 2, -1);
+        TurnFormat.onNextTurnDistance(150, 500, 3);
+        TurnFormat.formatTBT(67, 0, 0.0f, 500.0f, 3, 0);
+        assertEquals("200m offset does not match at 150m (kills tol-400)", 0, TurnFormat.getTbtSideStreet());
+        TurnFormat.onVehicleSpeed(100, true);
+        TurnFormat.onAdasPacket(adasPacket(1670, 10,
+                stub(1950, 280, 8, 21, 0, 1, 1, 4),
+                stub(1950, 280, 9, 9, 8, 1, 3, 2),
+                stub(2000, 330, 8, 21, 0, 1, 1, 4),
+                stub(2000, 330, 9, 9, 8, 1, 5, 1)), t + 100L);
+        TurnFormat.onNextTurn(3, 2, -1);
+        TurnFormat.onNextTurnDistance(300, 300, 5);
+        TurnFormat.formatTBT(66, 0, 0.0f, 300.0f, 3, 0);
+        assertEquals("ambiguous 280m vs 330m nodes at 300m keeps SLIGHT R 13 (kills M9)", 13, TurnFormat.getTbtDisplayType());
+        TurnFormat.onAdasPacket(adasPacket(1705, 10), t + 200L);
+        TurnFormat.onNextTurnDistance(295, 295, 5);
+        TurnFormat.formatTBT(66, 0, 0.0f, 295.0f, 3, 0);
+        assertEquals("disambiguated +295m exit node promotes SLIGHT R -> 17", 17, TurnFormat.getTbtDisplayType());
+
+        // M3 (relProb==0) & ~180 deg behind stub ignored
+        t += 2000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onAdasPacket(adasPacket(1000, 11,
+                stub(1150, 150, 8, 21, 0, 4, 1, 2),
+                stub(1150, 150, 9, 0, 61, 4, 5, 1),
+                stub(1150, 150, 9, 8, 128, 4, 1, 1)), t);
+        TurnFormat.onNextTurn(4, 2, -1);
+        TurnFormat.onNextTurnDistance(150, 500, 3);
+        TurnFormat.formatTBT(67, 0, 0.0f, 500.0f, 3, 0);
+        assertEquals("relProb=0 & 180-deg stub ignored (SIDE=0, kills M3)", 0, TurnFormat.getTbtSideStreet());
+
+        // M5 & M6: latch by maneuver+horizon gen, shrinking tolerance, and behind-car pruning
+        t += 2000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onAdasPacket(adasPacket(0, 12,
+                stub(1905, 1905, 8, 21, 0, 1, 1, 4),
+                stub(1905, 1905, 9, 4, 61, 1, 1, 2)), t);
+        TurnFormat.onNextTurn(4, 2, -1);
+        TurnFormat.onNextTurnDistance(2000, 12, 2); // diff = 95 <= tol=100 -> latches
+        TurnFormat.formatTBT(67, 0, 0.0f, 1.2f, 2, 0);
+        // Shrink distance to 300 m (node still 95 m off at 395 m ahead; tol=40 m -> MUST unlatch)
+        TurnFormat.onAdasPacket(adasPacket(1510, 12), t + 500L);
+        TurnFormat.onNextTurnDistance(300, 1000, 3);
+        TurnFormat.formatTBT(67, 0, 0.0f, 1000.0f, 3, 0);
+        assertEquals("95m off node unlatches at 300m (tol=40) -> SIDE=0", 0, TurnFormat.getTbtSideStreet());
+        // M5 kill: latch on node A at 200 m, then add ambiguous node B at 230 m and change maneuver gen -> new manGen must unlatch and see ambiguity
+        t += 2000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onAdasPacket(adasPacket(1000, 15,
+                stub(1200, 200, 8, 21, 0, 4, 1, 2),
+                stub(1200, 200, 9, 4, 61, 4, 1, 2)), t);
+        TurnFormat.onNextTurn(4, 2, -1);
+        TurnFormat.onNextTurnDistance(200, 650, 3);
+        TurnFormat.formatTBT(67, 0, 0.0f, 650.0f, 3, 0);
+        assertEquals("manGen 1 latched to node A -> SIDE 0x0011", 0x0011, TurnFormat.getTbtSideStreet());
+        TurnFormat.onAdasPacket(adasPacket(1000, 15,
+                stub(1230, 230, 8, 21, 0, 4, 1, 2),
+                stub(1230, 230, 9, 4, 192, 4, 1, 2)), t + 100L);
+        TurnFormat.onNextTurn(3, 2, -1); // bumps sManeuverGen
+        TurnFormat.onNextTurn(4, 2, -1);
+        TurnFormat.onNextTurnDistance(200, 650, 3);
+        TurnFormat.formatTBT(67, 0, 0.0f, 650.0f, 3, 0);
+        assertEquals("new manGen must not reuse old latch across ambiguity (kills M5)", 0, TurnFormat.getTbtSideStreet());
+        // M6 kill: old passed node must be pruned (< odo - 40) so filling 64 nodes never evicts an older upcoming node ahead
+        t += 2000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onAdasPacket(adasPacket(0, 16,
+                stub(1200, 1200, 8, 21, 0, 4, 1, 2),
+                stub(1200, 1200, 9, 4, 61, 4, 1, 2)), t); // oldest node A at 1200 (lastSeen = t)
+        TurnFormat.onAdasPacket(adasPacket(0, 16,
+                stub(1000, 1000, 8, 21, 0, 4, 1, 2),
+                stub(1000, 1000, 9, 4, 61, 4, 1, 2)), t + 100L); // newer node B at 1000 (lastSeen = t+100)
+        // Drive past B (odo=1050 > 1000+40 -> B pruned), while adding 63 distant nodes so total active is 64 (would evict A without prune!)
+        TurnFormat.onAdasPacket(adasPacket(1050, 16), t + 200L);
+        for (int k = 0; k < 63; k++) {
+            int pPlace = 2000 + k * 50;
+            TurnFormat.onAdasPacket(adasPacket(1050, 16,
+                    stub(pPlace, pPlace - 1050, 8, 21, 0, 4, 1, 2),
+                    stub(pPlace, pPlace - 1050, 9, 4, 61, 4, 1, 2)), t + 300L + k);
+        }
+        TurnFormat.onNextTurn(4, 2, -1);
+        TurnFormat.onNextTurnDistance(150, 500, 3);
+        TurnFormat.formatTBT(67, 0, 0.0f, 500.0f, 3, 0);
+        assertEquals("passed node pruned frees slot so valid node A survives (kills M6)", 0x0011, TurnFormat.getTbtSideStreet());
+
+        // Crossing vs diverge (#4): STRAIGHT approaching 4-way crossing does NOT draw card 146 or 148
+        t += 2000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onAdasPacket(adasPacket(1000, 13,
+                stub(1600, 600, 8, 21, 0, 4, 1, 2),
+                stub(1600, 600, 9, 4, 61, 4, 1, 2),
+                stub(1600, 600, 9, 4, 192, 4, 1, 2)), t);
+        TurnFormat.onNextTurn(14, 3, -1); // STRAIGHT outside 483m window
+        TurnFormat.onNextTurnDistance(600, 4, 2);
+        TurnFormat.formatTBT(65, 0, 0.0f, 0.4f, 2, 0);
+        assertEquals("STRAIGHT before 4-way crossing keeps 65 (not 146/148)", 65, TurnFormat.getTbtDisplayType());
+
+        // No promotion before base window (#5): slight R at 1000m (street speed) with fow=5 node stays 66 across 6s gap & return
+        t += 20000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.resetTrapForTest();
+        TurnFormat.setArHudFlagForTest(true);
+        TurnFormat.setAdasEnabledForTest(true);
+        TurnFormat.onStatus(1);
+        TurnFormat.onAdasPacket(adasPacket(1000, 14,
+                stub(2000, 1000, 8, 21, 0, 1, 1, 4),
+                stub(2000, 1000, 9, 9, 8, 1, 5, 1)), t);
+        TurnFormat.onNextTurn(3, 2, -1);
+        TurnFormat.onNextTurnDistance(1000, 6, 2);
+        TurnFormat.formatTBT(66, 0, 0.0f, 0.6f, 2, 0);
+        assertEquals("slight R at 1000m (street speed) stays card 66", 66, TurnFormat.getTbtDisplayType());
+        TurnFormat.setMockNowForTest(t + 6000L);
+        TurnFormat.formatTBT(66, 0, 0.0f, 0.6f, 2, 0);
+        assertEquals("slight R at 1000m across 6s gap stays card 66", 66, TurnFormat.getTbtDisplayType());
+        TurnFormat.onAdasPacket(adasPacket(1010, 14), t + 6000L);
+        TurnFormat.formatTBT(66, 0, 0.0f, 0.6f, 2, 0);
+        assertEquals("slight R at 1000m when packets return stays card 66", 66, TurnFormat.getTbtDisplayType());
+
+        // N2a/N2b: 6s packet pause inside window drops match while stale, then recovers once POS packets resume
+        t += 20000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.resetTrapForTest();
+        TurnFormat.setArHudFlagForTest(true);
+        TurnFormat.setAdasEnabledForTest(true);
+        TurnFormat.onStatus(1);
+        TurnFormat.onVehicleSpeed(100, true);
+        TurnFormat.onAdasPacket(adasPacket(1000, 17,
+                stub(1400, 400, 8, 21, 0, 1, 1, 4),
+                stub(1400, 400, 9, 9, 8, 1, 5, 1)), t);
+        TurnFormat.onNextTurn(3, 2, -1);
+        TurnFormat.onNextTurnDistance(400, 400, 5);
+        TurnFormat.formatTBT(66, 0, 0.0f, 400.0f, 3, 0);
+        assertEquals("promoted slight R at 400m -> 17", 17, TurnFormat.getTbtDisplayType());
+        TurnFormat.setMockNowForTest(t + 6000L);
+        TurnFormat.onNextTurnDistance(211, 211, 5);
+        TurnFormat.formatTBT(66, 0, 0.0f, 211.0f, 3, 0);
+        assertEquals("stale >5s pauses ADAS -> fallback 13", 13, TurnFormat.getTbtDisplayType());
+        TurnFormat.setMockNowForTest(t + 6500L);
+        TurnFormat.onAdasPacket(adasPacket(1203, 17), t + 6500L);
+        TurnFormat.onNextTurnDistance(197, 197, 5);
+        TurnFormat.formatTBT(66, 0, 0.0f, 197.0f, 3, 0);
+        assertEquals("POS packets back recover 17 after 6s gap", 17, TurnFormat.getTbtDisplayType());
+
+        // N2c: continuous-odo horizon reset preserves latched node while stubs rebuild
+        t += 1000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onAdasPacket(adasPacket(1220, 18), t);
+        TurnFormat.onNextTurnDistance(180, 180, 5);
+        TurnFormat.formatTBT(66, 0, 0.0f, 180.0f, 3, 0);
+        assertEquals("latched 17 survives continuous horizon reset", 17, TurnFormat.getTbtDisplayType());
+        TurnFormat.onAdasPacket(adasPacket(1260, 18,
+                stub(1400, 140, 8, 21, 0, 1, 1, 4),
+                stub(1400, 140, 9, 9, 8, 1, 5, 1)), t + 500L);
+        TurnFormat.onNextTurnDistance(140, 140, 5);
+        TurnFormat.formatTBT(66, 0, 0.0f, 140.0f, 3, 0);
+        assertEquals("re-sent stubs continue seamlessly on 17", 17, TurnFormat.getTbtDisplayType());
+
+        // N3/N3c: latched exit node 32 m before Google maneuver stays latched down to m=0 (no pre-gore flip)
+        t += 20000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.resetTrapForTest();
+        TurnFormat.setArHudFlagForTest(true);
+        TurnFormat.setAdasEnabledForTest(true);
+        TurnFormat.onStatus(1);
+        TurnFormat.onVehicleSpeed(100, true);
+        TurnFormat.onAdasPacket(adasPacket(1000, 19,
+                stub(1168, 168, 8, 21, 0, 1, 1, 4),
+                stub(1168, 168, 9, 9, 8, 1, 5, 1)), t);
+        TurnFormat.onNextTurn(8, 2, -1);
+        for (int m = 200; m >= 0; m -= 20) {
+            t += 50;
+            TurnFormat.setMockNowForTest(t);
+            TurnFormat.onAdasPacket(adasPacket(1200 - m, 19), t);
+            TurnFormat.onNextTurnDistance(m, m, 5);
+            TurnFormat.formatTBT(81, 0, 0.0f, m, 3, 0);
+            assertEquals("exit node -32m short stays 17 at m=" + m, 17, TurnFormat.getTbtDisplayType());
+        }
+
+        // N1 (ang=0), J, J2, and M10 (-25 unlatched exclusion)
+        t += 20000L;
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.resetTrapForTest();
+        TurnFormat.setArHudFlagForTest(true);
+        TurnFormat.setAdasEnabledForTest(true);
+        TurnFormat.onStatus(1);
+        TurnFormat.onVehicleSpeed(40, true);
+        // ang=0 collinear branch ignored -> STRAIGHT SIDE=0
+        TurnFormat.onAdasPacket(adasPacket(1000, 20,
+                stub(1300, 300, 8, 21, 0, 1, 1, 4),
+                stub(1300, 300, 9, 9, 0, 1, 5, 1)), t);
+        TurnFormat.onNextTurn(14, 3, -1);
+        TurnFormat.onNextTurnDistance(300, 300, 5);
+        TurnFormat.formatTBT(65, 0, 0.0f, 300.0f, 3, 0);
+        assertEquals("0-deg branch stub ignored -> STRAIGHT SIDE=0", 0, TurnFormat.getTbtSideStreet());
+        // J: TURN L at node with only right cross street -> SIDE=0
+        TurnFormat.onAdasPacket(adasPacket(5000, 21,
+                stub(5134, 134, 8, 21, 1, 4, 1, 2),
+                stub(5134, 134, 9, 4, 61, 4, 1, 2)), t + 100L);
+        TurnFormat.onNextTurn(4, 1, -1);
+        TurnFormat.onNextTurnDistance(134, 134, 5);
+        TurnFormat.formatTBT(70, 0, 0.0f, 134.0f, 3, 0);
+        assertEquals("TURN L ignores right-only cross street", 0, TurnFormat.getTbtSideStreet());
+        // J2: street TURN R at 11-deg freeway exit stub -> SIDE=0
+        TurnFormat.onAdasPacket(adasPacket(5000, 22,
+                stub(5134, 134, 8, 21, 0, 1, 1, 4),
+                stub(5134, 134, 9, 9, 8, 1, 5, 1)), t + 200L);
+        TurnFormat.onNextTurn(4, 2, -1);
+        TurnFormat.onNextTurnDistance(134, 134, 5);
+        TurnFormat.formatTBT(67, 0, 0.0f, 134.0f, 3, 0);
+        assertEquals("street TURN R ignores 11-deg exit stub", 0, TurnFormat.getTbtSideStreet());
+        // M10 killer: unlatched search excludes passed node at ahead=-27 (< -25), matching far node at +23
+        TurnFormat.onVehicleSpeed(100, true);
+        TurnFormat.onAdasPacket(adasPacket(1977, 23,
+                stub(1950, -27, 8, 21, 0, 1, 1, 4),
+                stub(1950, -27, 9, 9, 8, 1, 3, 2),
+                stub(2000, 23, 8, 21, 0, 1, 1, 4),
+                stub(2000, 23, 9, 9, 8, 1, 5, 1)), t + 300L);
+        TurnFormat.onNextTurn(3, 2, -1);
+        TurnFormat.onNextTurnDistance(0, 0, 5);
+        TurnFormat.formatTBT(66, 0, 0.0f, 0.0f, 3, 0);
+        assertEquals("unlatched -27m node excluded so +23m exit node matches (kills M10)", 17, TurnFormat.getTbtDisplayType());
+
+        // Real recorded guided-drive ADAS replay sections
+        replayRecordedAdasSections();
+
+        TurnFormat.resetTrapForTest();
+        TurnFormat.setMockNowForTest(null);
+        TurnFormat.setArHudFlagForTest(false);
+        System.out.println("PASS: ADAS recorded replay and all mutant-killer edge checks verified.");
+    }
+
     // --- persist.eg.side_roads: the 3D turn's other roads from the car's map, the step's lanes, both, or neither ---
 
     /** The phone's maneuver types (the Car App Library's Maneuver.TYPE_*) the tests' dumps carry. */
@@ -3562,13 +4505,22 @@ public class TurnFormatTest {
         return TurnFormat.getTbtSideStreet();
     }
 
+    /** The car's map: a crossroads 134 m on (straight on, a road to the right and one to the left: 0x0811). */
+    private static void crossAhead(long t, int gen) {
+        TurnFormat.setMockNowForTest(t);
+        TurnFormat.onAdasPacket(adasPacket(5000, gen,
+                stub(5140, 140, 8, 21, 1, 4, 1, 2),
+                stub(5134, 134, 9, 4, 61, 4, 1, 2),
+                stub(5128, 128, 9, 4, 192, 4, 1, 2)), t);
+    }
+
     /**
      * Each choice of the switch: map (also unset or another value) is the picture as before it;
      * off draws no junction from the car's map and keeps the slight turn's fixed picture; lanes
      * draws a road for every way the step's lanes point (straight 0, slight 45, turn 90, sharp 135
      * each side, no U-turn), with two roads or more and the arrow's own way among them, else what
      * off draws; both takes the lanes' picture where there is one, else the map's. The lanes must
-     * be the step's own.
+     * be the step's own, and off leaves the car's exits and forks as they were.
      */
     private static void testSideRoads() throws Exception {
         System.out.println("Testing the side roads switch...");
@@ -3579,6 +4531,7 @@ public class TurnFormatTest {
         TurnFormat.setMockNowForTest(t);
         TurnFormat.resetTrapForTest();
         TurnFormat.setArHudFlagForTest(true);
+        TurnFormat.setAdasEnabledForTest(true);
         TurnFormat.onStatus(0);
         TurnFormat.onStatus(1);
         TurnFormat.onVehicleSpeed(100, true);
@@ -3605,14 +4558,14 @@ public class TurnFormatTest {
         assertEquals("U-turn right: no road", 0, TurnFormat.laneSideBit(9));
         assertEquals("unknown shape: no road", 0, TurnFormat.laneSideBit(0));
 
-        // 1. A right turn at a crossroads, its lanes straight and right (17)
+        // 1. A right turn at a crossroads the car's map matched (0x0811), its lanes straight and right (17)
         String[] modes = {null, "map", "off", "lanes", "both", "Both", "1"};
-        int[] want = {0, 0, 0, 17, 17, 0, 0};
-        String[] from = {"none", "none", "none", "lanes", "lanes", "none", "none"};
+        int[] want = {0x0811, 0x0811, 0, 17, 17, 0x0811, 0x0811};
+        String[] from = {"map", "map", "none", "lanes", "lanes", "map", "map"};
         for (int k = 0; k < modes.length; k++) {
             sideRoads(modes[k]);
             t += 2000L;
-            TurnFormat.setMockNowForTest(t);
+            crossAhead(t, 30 + k);
             LaneLogger.onNavDump(laneDump(TURN_RIGHT, new int[]{1}, new int[]{1, 5}));
             TurnFormat.onNextTurn(4, k % 2 == 0 ? 2 : 1, -1);
             TurnFormat.onNextTurn(4, 2, -1);
@@ -3625,10 +4578,10 @@ public class TurnFormatTest {
             assertEquals(m + ": from", from[k], TurnFormat.getTbtSideFrom());
         }
 
-        // The same turn, lanes left, straight and right: both draws the lanes' cross
+        // The same turn, lanes left, straight and right: both draws the lanes' cross (the map's too)
         sideRoads("both");
         t += 2000L;
-        TurnFormat.setMockNowForTest(t);
+        crossAhead(t, 40);
         LaneLogger.onNavDump(laneDump(TURN_RIGHT, new int[]{4}, new int[]{1}, new int[]{1, 5}));
         TurnFormat.onNextTurn(4, 1, -1);
         TurnFormat.onNextTurn(4, 2, -1);
@@ -3636,13 +4589,13 @@ public class TurnFormatTest {
         TurnFormat.formatTBT(67, 0, 0.0f, 450.0f, 3, 0);
         assertEquals("lanes left, straight, right: the cross 2065", 2065, TurnFormat.getTbtSideStreet());
         assertEquals("... from the lanes", "lanes", TurnFormat.getTbtSideFrom());
-        // A step without lanes: both is the picture as before the switch, lanes and off draw none
+        // A step without lanes: both is the map's, lanes and off draw none
         String[] noLanes = {"both", "lanes", "off", "map"};
-        int[] noLanesWant = {0, 0, 0, 0};
+        int[] noLanesWant = {0x0811, 0, 0, 0x0811};
         for (int k = 0; k < noLanes.length; k++) {
             sideRoads(noLanes[k]);
             t += 2000L;
-            TurnFormat.setMockNowForTest(t);
+            crossAhead(t, 41 + k);
             LaneLogger.onNavDump(laneDump(TURN_RIGHT));
             TurnFormat.onNextTurn(4, 1, -1);
             TurnFormat.onNextTurn(4, 2, -1);
@@ -3652,13 +4605,13 @@ public class TurnFormatTest {
         }
 
         // The phone's keep left at that crossroads, its lanes slight left and straight, straight:
-        // straight on with no other road whatever the switch (the lanes' 8193
+        // straight on with no other road whatever the switch (the map's cross, the lanes' 8193
         // and the slight turn's fixed 8193 would each draw a road it doesn't take)
         String[] keepModes = {null, "map", "off", "lanes", "both"};
         for (int k = 0; k < keepModes.length; k++) {
             sideRoads(keepModes[k]);
             t += 2000L;
-            TurnFormat.setMockNowForTest(t);
+            crossAhead(t, 50 + k);
             LaneLogger.onNavDump(laneDump(3, new int[]{2, 1}, new int[]{1}));
             TurnFormat.onRawManeuver(3, -1, -1);
             TurnFormat.onNextTurn(4, 2, -1);
@@ -3671,10 +4624,10 @@ public class TurnFormatTest {
             assertEquals(m + ": no other road", 0, TurnFormat.getTbtSideStreet());
             assertEquals(m + ": from", "none", TurnFormat.getTbtSideFrom());
         }
-        // A slight left there (not a keep) still gets its roads: the slight turn's fixed picture under map
+        // A slight left there (not a keep) still gets its roads: the map's cross under map
         sideRoads("map");
         t += 2000L;
-        TurnFormat.setMockNowForTest(t);
+        crossAhead(t, 56);
         LaneLogger.onNavDump(laneDump(SLIGHT_LEFT, new int[]{2, 1}, new int[]{1}));
         TurnFormat.onRawManeuver(5, -1, -1);
         TurnFormat.onNextTurn(4, 2, -1);
@@ -3682,10 +4635,11 @@ public class TurnFormatTest {
         TurnFormat.onNextTurnDistance(134, 450, 3);
         TurnFormat.formatTBT(71, 0, 315.0f, 450.0f, 3, 0);
         assertEquals("slight left at the crossroads: at 315", 315.0f, TurnFormat.getTbtDirection());
-        assertEquals("slight left at the crossroads: the fixed 8193", 8193, TurnFormat.getTbtSideStreet());
+        assertEquals("slight left at the crossroads: the map's cross", 0x0811, TurnFormat.getTbtSideStreet());
         TurnFormat.onRawManeuver(-1, -1, -1);
 
         // 2. Without the car's map: pictures from the lanes' ways, and the slight turn's fixed one
+        TurnFormat.setAdasEnabledForTest(false);
         sideRoads("lanes");
         int[][][] steps = {
             {{4}, {1}, {5}},        // right turn, lanes left, straight, right
@@ -3934,8 +4888,8 @@ public class TurnFormatTest {
         LaneLogger.onNavDump(laneDump(TURN_RIGHT, new int[]{1}, new int[]{1, 5}));
         TurnFormat.onNextTurn(4, 2, 10);
         assertEquals("... its dump and callback: 17", 17, sideAt(67, 90.0f, 400));
-        // Rerouting: the step's lanes go (taken, or a dump's for the next distance); the new route's
-        // come with its next dump and callback
+        // Rerouting: the step's lanes go (taken, or a dump's for the next distance), as the car's map
+        // junction matched does; the new route's come with its next dump and callback
         t += 3000L;
         TurnFormat.setMockNowForTest(t);
         LaneLogger.onNavDump(laneDump(TURN_RIGHT, new int[]{4}, new int[]{1}, new int[]{5}));
@@ -3997,8 +4951,58 @@ public class TurnFormatTest {
         assertEquals("... no source", null, TurnFormat.getTbtSideFrom());
         TurnFormat.setArHudFlagForTest(true);
 
+        // 6. Off keeps the car's exits and forks (only SIDE changes): a slight right where the
+        // car's map has a freeway exit to the right is its exit 17, latched, as with map
+        TurnFormat.setAdasEnabledForTest(true);
+        for (String mode : new String[]{"map", "off", "lanes"}) {
+            sideRoads(mode);
+            t = adasStart(t + 100000L);
+            TurnFormat.onAdasPacket(adasPacket(1000, 61,
+                    stub(1300, 300, 8, 21, 0, 1, 1, 4),
+                    stub(1300, 300, 9, 9, 8, 1, 5, 1)), t);
+            LaneLogger.onNavDump(laneDump(SLIGHT_RIGHT, new int[]{1}, new int[]{3}));
+            TurnFormat.onNextTurn(3, 2, -1);
+            assertEquals(mode + ": the car's exit", 17, slightRightAt(t, 1000, 61, 300));
+            assertTrue(mode + ": latched", TurnFormat.adasLatchedForTest());
+            assertEquals(mode + ": the exit at 280 m", 17, slightRightAt(t + 1000L, 1020, 61, 280));
+            assertTrue(mode + ": still latched", TurnFormat.adasLatchedForTest());
+            assertEquals(mode + ": the exit at 90", 90.0f, TurnFormat.getTbtDirection());
+        }
+        // ... and its fork: straight on at the fork is 13 at 0 with the map's branches (3), none with off;
+        // the slight right there is the fork 25 at 90 either way; outside the window the fork's card 144
+        int[] straightSide = new int[2];
+        String[] forkModes = {"map", "off"};
+        for (int k = 0; k < 2; k++) {
+            sideRoads(forkModes[k]);
+            t = adasStart(t + 100000L);
+            TurnFormat.onAdasPacket(adasPacket(3210, 62 + k,
+                    stub(3470, 260, 8, 21, 253, 1, 3, 2),
+                    stub(3456, 246, 9, 9, 4, 1, 3, 2)), t);
+            TurnFormat.onNextTurn(14, 3, -1);
+            TurnFormat.onNextTurnDistance(260, 200, 5);
+            TurnFormat.formatTBT(65, 0, 0.0f, 200.0f, 3, 0);
+            assertEquals(forkModes[k] + ": straight at the fork, 13", 13, TurnFormat.getTbtDisplayType());
+            assertEquals(forkModes[k] + ": at 0", 0.0f, TurnFormat.getTbtDirection());
+            straightSide[k] = TurnFormat.getTbtSideStreet();
+            TurnFormat.onNextTurn(3, 2, -1);
+            TurnFormat.onNextTurnDistance(260, 200, 5);
+            TurnFormat.formatTBT(66, 0, 0.0f, 200.0f, 3, 0);
+            assertEquals(forkModes[k] + ": the fork 25", 25, TurnFormat.getTbtDisplayType());
+            assertEquals(forkModes[k] + ": at 90", 90.0f, TurnFormat.getTbtDirection());
+            TurnFormat.onAdasPacket(adasPacket(1556, 64 + k,
+                    stub(3470, 1914, 8, 21, 253, 1, 3, 2),
+                    stub(3456, 1900, 9, 9, 4, 1, 3, 2)), t + 100L);
+            TurnFormat.onNextTurn(9, 2, -1);
+            TurnFormat.onNextTurnDistance(1900, 12, 2);
+            TurnFormat.formatTBT(78, 0, 0.0f, 1.2f, 2, 0);
+            assertEquals(forkModes[k] + ": the fork's card outside the window", 144, TurnFormat.getTbtDisplayType());
+        }
+        assertEquals("map: straight at the fork, the branches 3", 3, straightSide[0]);
+        assertEquals("off: straight at the fork, no branches", 0, straightSide[1]);
+
         sideRoads(null);
         TurnFormat.onStatus(0);
+        TurnFormat.setAdasEnabledForTest(false);
         TurnFormat.resetTrapForTest();
         TurnFormat.setMockNowForTest(null);
         TurnFormat.setArHudFlagForTest(false);

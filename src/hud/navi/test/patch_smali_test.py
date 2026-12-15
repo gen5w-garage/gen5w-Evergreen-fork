@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Host tests for the navigation app's edits in src/hud/patch_hud_smali.py: every edit on its own
-anchor, refused without it; the car-lanes hook inside the app's lane-frame drop (#42), refused
-without it, and both of the base's lane drops kept. The base text is built from each edit's own
-anchor, so no app code is kept here.
+"""Host tests for the navigation app's driver-assist feed hook in src/hud/patch_hud_smali.py:
+NativeCall's sendClusterADASUnited gets one
+static call to LaneLogger as its first statement, passing its own parameters in order and taking
+no result, so every register, argument and the method's own code stay as they were; any other
+shape of the method stops the run. The base text is built from each edit's own anchor, so no app
+code is kept here.
 
     python3 src/hud/navi/test/patch_smali_test.py
 """
@@ -26,13 +28,44 @@ NATIVE_CALL = "com/mnsoft/navi/NativeCall.smali"
 LOGGER = "Lcom/mnsoft/navi/d/LaneLogger;->"
 HEAD = ".class public Lcom/mnsoft/navi/NativeCall;\n.super Ljava/lang/Object;\n\n\n# direct methods\n"
 
+# Each hooked method: its signature, its .registers line, the parameter registers its arguments
+# are in (static: p0 first), and the tap it calls
+HOOKS = [
+    (".method public static sendClusterADASUnited(I[I[D[Ljava/lang/String;[B)V", 8,
+     "{p0 .. p4}", "tapAdasUnited(I[I[D[Ljava/lang/String;[B)V", 5),
+]
+BODY = """\
+    sparse-switch p0, :sswitch_data_0
+
+    :goto_0
+    return-void
+
+    :sswitch_0
+    const/4 v0, 0x0
+
+    goto :goto_0
+
+    :sswitch_data_0
+    .sparse-switch
+        0x31 -> :sswitch_0
+    .end sparse-switch
+.end method
+"""
+
+
 def check(cond, msg):
     if not cond:
         raise SystemExit("FAIL: " + msg)
 
 
-def method(sig, regs, body):
+def method(sig, regs, body=BODY):
     return f"{sig}\n    .registers {regs}\n\n{body}"
+
+
+def the_edit(sig):
+    found = [e for e in EDITS.get(NATIVE_CALL, []) if e.method == sig]
+    check(len(found) == 1, f"{sig}: one edit (found {len(found)})")
+    return found[0]
 
 
 def apply(text, edits):
@@ -47,6 +80,37 @@ def apply(text, edits):
 
 def insns(text):
     return [l.strip() for l in text.splitlines() if l.strip() and not l.strip().startswith("#")]
+
+
+def test_hooks():
+    for sig, regs, args, tap, nparams in HOOKS:
+        e = the_edit(sig)
+        base = method(sig, regs)
+        out = apply(base, [e])
+        check(out is not None, f"{sig}: the edit fits its method")
+        a, b = insns(base), insns(out)
+        check(b[0] == sig and b[1] == f".registers {regs}", f"{sig}: signature and registers kept")
+        call = f"invoke-static{'/range' if '..' in args else ''} {args}, {LOGGER}{tap}"
+        check(b[2] == call, f"{sig}: the first statement is the tap ({b[2]!r})")
+        check(b[3:] == a[2:], f"{sig}: the method's own code follows unchanged")
+        check(not b[3].startswith("move-result"), f"{sig}: the tap's result isn't taken")
+        # The call passes exactly the method's parameters, in order, and no other register
+        regs_used = re.findall(r"[pv]\d+", args)
+        if ".." in args:
+            lo, hi = (int(x[1:]) for x in regs_used)
+            regs_used = [f"p{i}" for i in range(lo, hi + 1)]
+        check(regs_used == [f"p{i}" for i in range(nparams)], f"{sig}: the tap gets the parameters as they are")
+        # Our own text adds no instruction but the call
+        added = [l for l in insns(e.new) if l not in insns(e.old)]
+        check(added == [call], f"{sig}: the edit adds only the call ({added})")
+        # Another shape of the method: the run stops
+        check(apply(method(sig, regs + 1), [e]) is None, f"{sig}: refused with other registers")
+        check(apply(method(sig, regs) + method(sig, regs), [e]) is None, f"{sig}: refused when the method is there twice")
+        # The tap the hook calls is what LaneLogger declares (the build checks it against our classes)
+        src = (HERE.parent / "src/com/mnsoft/navi/d/LaneLogger.java").read_text()
+        name = tap.split("(")[0]
+        check(re.search(r"public static void " + name + r"\(", src) is not None, f"LaneLogger declares {name}")
+    print("PASS: the driver-assist feed hooks: the first statement, the parameters in order, no result taken.")
 
 
 CLUSTER = "com/mnsoft/navi/d/a.smali"
@@ -202,6 +266,7 @@ def test_every_edit_on_its_anchor():
 
 def main():
     test_every_edit_on_its_anchor()
+    test_hooks()
     test_lane_hook_in_the_drop()
     test_lane_drops_kept()
     print("PASS: navi patch_smali_test.")

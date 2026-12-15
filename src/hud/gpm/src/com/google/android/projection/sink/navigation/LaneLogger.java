@@ -2001,6 +2001,11 @@ public class LaneLogger {
                     if (tunnel != null && tunnel.length >= 1) {
                         onTunnelState(tunnel[0] == 1, now);
                     }
+                } else if ("adas".equals(kind)) {
+                    int[] adas = intent.getIntArrayExtra("adas");
+                    if (adas != null && adas.length >= 7) {
+                        TurnFormat.onAdasPacket(adas, now);
+                    }
                 }
             } catch (Throwable t) {
                 // Never throw

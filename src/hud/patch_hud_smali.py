@@ -16,7 +16,8 @@ usage: patch_hud_smali.py gpm|navi <base tree> <classes smali> <out tree>
         (ConnectivityKey).
   navi  HKMC_Navi_ExSL (car navigation): the lane frame (0x17ef) and
         remaining distance it still mutes under phone guidance handed to
-        LaneLogger, which passes the car's lane layout on to GPM.
+        LaneLogger, which passes the car's lane layout on to GPM; and the
+        driver-assist map feed (NativeCall's sendClusterADASUnited).
 
 <base tree> is `baksmali d --api 18` of the turn-by-turn dex the patch set
 held before this work (src/hud/build.sh makes it; see notes/hud-build.md).
@@ -1085,7 +1086,8 @@ NAVI_EDITS = [
     invoke-static {p1}, Lcom/mnsoft/navi/d/LaneLogger;->sendCarLanesDist([I)V
 """),
     ]),
-    # The engine's tunnel state (to GPM, for day and night).
+    # The engine's tunnel state (to GPM, for day and night), and the driver-assist
+    # map feed.
     ("com/mnsoft/navi/NativeCall.smali", [
         ins_after(".method public static retCommonStatus(IIILjava/lang/String;)I",
 """\
@@ -1094,6 +1096,18 @@ NAVI_EDITS = [
 """\
     invoke-static {p1}, Lcom/mnsoft/navi/d/LaneLogger;->logTunnelEnterState(I)V
 
+"""),
+        # The driver-assist map feed: sendClusterADASUnited hands its arguments to
+        # LaneLogger first thing, which copies them into a
+        # preallocated ring and returns (a static call with no result: every register,
+        # argument and the method's own code as they were).
+        ins_after(".method public static sendClusterADASUnited(I[I[D[Ljava/lang/String;[B)V",
+"""\
+    .registers 8
+""",
+"""\
+
+    invoke-static/range {p0 .. p4}, Lcom/mnsoft/navi/d/LaneLogger;->tapAdasUnited(I[I[D[Ljava/lang/String;[B)V
 """),
     ]),
 ]

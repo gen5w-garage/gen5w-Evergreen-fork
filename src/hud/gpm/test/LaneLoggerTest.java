@@ -126,11 +126,13 @@ public class LaneLoggerTest {
         props("persist.eg.ar_hud", "0", "persist.eg.ar_forks", "1");
         assertTrue("forks need ar_hud", !TurnFormat.isArForksEnabled());
 
-        // The smooth countdown follows ar_hud (ar_smooth not read)
-        props("persist.eg.ar_hud", "1", "persist.eg.ar_smooth", "0");
+        // The smooth countdown and the driver-assist feed follow ar_hud (ar_smooth, adas_cluster not read)
+        props("persist.eg.ar_hud", "1", "persist.eg.ar_smooth", "0", "persist.eg.adas_cluster", "0");
         assertTrue("ar_hud=1: smooth", TurnFormat.isArSmoothEnabled());
-        props("persist.eg.ar_hud", "0", "persist.eg.ar_smooth", "1");
+        assertTrue("ar_hud=1: the feed", TurnFormat.isAdasClusterEnabled());
+        props("persist.eg.ar_hud", "0", "persist.eg.ar_smooth", "1", "persist.eg.adas_cluster", "1");
         assertTrue("ar_hud=0: not smooth", !TurnFormat.isArSmoothEnabled());
+        assertTrue("ar_hud=0: no feed", !TurnFormat.isAdasClusterEnabled());
 
         // The 2 s cache stands until it runs out.
         props("persist.eg.car_lanes", "1");

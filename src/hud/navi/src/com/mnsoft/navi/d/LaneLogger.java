@@ -16,6 +16,9 @@ public class LaneLogger {
     private static volatile Method sPropGet = null;
     private static volatile boolean sPropLogged = false;
 
+    private static volatile Thread sWorker = null;
+    private static final Object sInitLock = new Object();
+
     /** A system property, or "" when it is unset or can't be read. The process's first read is logged once. */
     static String prop(String key) {
         String value = "";
@@ -48,6 +51,7 @@ public class LaneLogger {
 
     // Testing hooks
     public static void resetSwitchCachesForTest() {
+        sLastAdasCheckTime = Long.MIN_VALUE / 4;
         sLastCarLanesCheckTime = Long.MIN_VALUE / 4;
         sLastFeedCheckTime = Long.MIN_VALUE / 4;
     }
@@ -78,6 +82,345 @@ public class LaneLogger {
     static boolean isTunnelFeedEnabled() {
         refreshFeedSwitches();
         return sNightFeedCache;
+    }
+
+    // --- The driver-assist map feed (NativeCall's sendClusterADASUnited): forwarding ---
+    // Cluster forwarding (0x31-0x33) runs whenever persist.eg.ar_hud=1. The navigation engine's
+    // callback threads only copy each message into a ring
+    // allocated here once (fixed slots, at most ADAS_SLOT_BYTES each, the cap taken before the copy);
+    // the logger thread drains it.
+    static final int ADAS_SLOTS = 256;
+    static final int ADAS_SLOT_BYTES = 64;
+    static final long ADAS_DRAIN_MS = 200;
+    /** Which NativeCall method a message came through. */
+    static final int ADAS_UNITED = 1;
+    private static final Object ADAS_LOCK = new Object();
+    private static final byte[] sAdasBytes = new byte[ADAS_SLOTS * ADAS_SLOT_BYTES];
+    private static final int[] sAdasMethod = new int[ADAS_SLOTS];
+    private static final int[] sAdasType = new int[ADAS_SLOTS];
+    /** The payload's own length (bytes; ints x 4), and how many of them the slot holds. */
+    private static final int[] sAdasLen = new int[ADAS_SLOTS];
+    private static final int[] sAdasCopied = new int[ADAS_SLOTS];
+    /** The payload is the ints (4 bytes each, big-endian), not bytes. */
+    private static final boolean[] sAdasInts = new boolean[ADAS_SLOTS];
+    /** How many doubles and strings came with it (their values, which may be positions or text, are not kept). */
+    private static final int[] sAdasDoubles = new int[ADAS_SLOTS];
+    private static final int[] sAdasStrings = new int[ADAS_SLOTS];
+    private static final long[] sAdasUp = new long[ADAS_SLOTS];
+    // Under ADAS_LOCK: the oldest slot and how many are filled; what came, didn't fit, was cut
+    private static int sAdasHead = 0, sAdasCount = 0;
+    private static long sAdasSeen = 0, sAdasDropped = 0, sAdasCut = 0;
+    private static volatile boolean sAdasOn = false;
+    private static volatile boolean sAdasFwdOn = false;
+    private static volatile boolean sAdasFwdForTest = false;
+    private static volatile long sLastAdasCheckTime = Long.MIN_VALUE / 4;
+
+    /** ar_hud, for the forwarding. */
+    private static void refreshAdasSwitch() {
+        long now = SystemClock.uptimeMillis();
+        if (now - sLastAdasCheckTime <= 2000 && !sAdasFwdForTest) return;
+        sLastAdasCheckTime = now;
+        boolean fwdOn = sAdasFwdForTest || switchOn("ar_hud");
+        boolean on = fwdOn;
+        sAdasFwdOn = fwdOn;
+        sAdasOn = on;
+        if (on) ensureWorker();
+    }
+
+    /** NativeCall.sendClusterADASUnited, at its start: type 0x31-0x3d carry bytes, 0x17eb ints. */
+    public static void tapAdasUnited(int type, int[] ints, double[] doubles, String[] strings, byte[] bytes) {
+        if (!sAdasOn) return;
+        if (type < 0x31 || type > 0x33 || bytes == null || bytes.length < 8) return;
+        adasPut(ADAS_UNITED, type, bytes, ints, doubles, strings);
+    }
+
+    /**
+     * One message into the ring, on the caller's thread: no allocation, no I/O, nothing changed in
+     * the arguments, nothing thrown. The bytes (or else the ints) up to ADAS_SLOT_BYTES are copied;
+     * a full ring counts the message as dropped.
+     */
+    static void adasPut(int method, int type, byte[] bytes, int[] ints, double[] doubles, String[] strings) {
+        try {
+            long up = SystemClock.uptimeMillis();
+            synchronized (ADAS_LOCK) {
+                sAdasSeen++;
+                if (sAdasCount >= ADAS_SLOTS) {
+                    sAdasDropped++;
+                    return;
+                }
+                int slot = (sAdasHead + sAdasCount) % ADAS_SLOTS;
+                int off = slot * ADAS_SLOT_BYTES;
+                int len = 0, n = 0;
+                boolean asInts = false;
+                if (bytes != null) {
+                    len = bytes.length;
+                    n = Math.min(len, ADAS_SLOT_BYTES);
+                    System.arraycopy(bytes, 0, sAdasBytes, off, n);
+                } else if (ints != null) {
+                    asInts = true;
+                    len = ints.length * 4;
+                    int k = Math.min(ints.length, ADAS_SLOT_BYTES / 4);
+                    for (int i = 0; i < k; i++) {
+                        int v = ints[i];
+                        sAdasBytes[off + 4 * i] = (byte) (v >>> 24);
+                        sAdasBytes[off + 4 * i + 1] = (byte) (v >>> 16);
+                        sAdasBytes[off + 4 * i + 2] = (byte) (v >>> 8);
+                        sAdasBytes[off + 4 * i + 3] = (byte) v;
+                    }
+                    n = k * 4;
+                }
+                if (n < len) sAdasCut++;
+                sAdasMethod[slot] = method;
+                sAdasType[slot] = type;
+                sAdasLen[slot] = len;
+                sAdasCopied[slot] = n;
+                sAdasInts[slot] = asInts;
+                sAdasDoubles[slot] = doubles != null ? doubles.length : -1;
+                sAdasStrings[slot] = strings != null ? strings.length : -1;
+                sAdasUp[slot] = up;
+                sAdasCount++;
+            }
+        } catch (Throwable t) {
+            // Never throw into the navigation engine
+        }
+    }
+
+    // The logger thread's side (only it touches these)
+    private static final byte[] sDrainBytes = new byte[ADAS_SLOT_BYTES];
+
+    // Decoded horizon state forwarded to GPM (only the logger thread updates these)
+    private static final int ADAS_BATCH_MAX_STUBS = 16;
+    private static final int[] sFwdStubBuf = new int[ADAS_BATCH_MAX_STUBS * 7];
+    private static int sAdasOdo = 0;
+    private static int sAdasLastPosOffset = 0;
+    private static int sAdasPosFrc = 0;
+    private static int sAdasPosFow = 0;
+    private static int sAdasPosLanes = 0;
+    private static int sAdasHorizonGen = 1;
+    private static long sAdasLastFwdDropped = 0;
+    private static long sLastAdasPosFwdMs = 0;
+    private static volatile int[] sLastAdasFwdPacketForTest = null;
+
+    private static final Object ADAS_DRAIN_LOCK = new Object();
+    private static volatile boolean sAdasDrainPausedForTest = false;
+
+    /**
+     * Each pass of the logger thread: the switch read again (at most every 2 s), so switching it
+     * off takes effect without waiting for one of the navigation app's
+     * hooks, then the ring drained.
+     */
+    private static void adasTick() {
+        refreshAdasSwitch();
+        if (!sAdasDrainPausedForTest) drainAdas();
+    }
+
+    /** On the logger thread: the ring's messages into the GPM forward queue. */
+    static void drainAdas() {
+        synchronized (ADAS_DRAIN_LOCK) {
+            drainAdasLocked();
+        }
+    }
+
+    private static void drainAdasLocked() {
+        try {
+            int method, type, n;
+            boolean asInts;
+            long up;
+            int stubCount = 0;
+            boolean horizonReset = false;
+            boolean posUpdated = false;
+            long lastUp = 0;
+            long curDropped;
+            synchronized (ADAS_LOCK) {
+                curDropped = sAdasDropped;
+            }
+            if (curDropped != sAdasLastFwdDropped) {
+                sAdasLastFwdDropped = curDropped;
+                sAdasHorizonGen++;
+                if (sAdasHorizonGen <= 0) sAdasHorizonGen = 1;
+                sAdasOdo = 0;
+                sAdasLastPosOffset = 0;
+                horizonReset = true;
+            }
+            while (true) {
+                synchronized (ADAS_LOCK) {
+                    if (sAdasCount == 0) break;
+                    int slot = sAdasHead;
+                    method = sAdasMethod[slot];
+                    type = sAdasType[slot];
+                    n = sAdasCopied[slot];
+                    asInts = sAdasInts[slot];
+                    up = sAdasUp[slot];
+                    System.arraycopy(sAdasBytes, slot * ADAS_SLOT_BYTES, sDrainBytes, 0, n);
+                    sAdasHead = (sAdasHead + 1) % ADAS_SLOTS;
+                    sAdasCount--;
+                }
+                lastUp = up;
+                if (sAdasFwdOn && method == ADAS_UNITED && !asInts && n >= 8) {
+                    if (type == 0x31) {
+                        int posOff = (sDrainBytes[0] & 0xff) | ((sDrainBytes[1] & 0x1f) << 8);
+                        int posPath = ((sDrainBytes[1] >> 5) & 0x07) | ((sDrainBytes[2] & 0x03) << 3);
+                        if (posPath == 8) {
+                            sAdasOdo += posOff;
+                            sAdasLastPosOffset = posOff;
+                            sAdasPosFrc = (sDrainBytes[5] >> 3) & 0x07;
+                            sAdasPosFow = ((sDrainBytes[5] >> 6) & 0x03) | ((sDrainBytes[6] & 0x03) << 2);
+                            sAdasPosLanes = (sDrainBytes[6] >> 2) & 0x0f;
+                            posUpdated = true;
+                        }
+                    } else if (type == 0x32) {
+                        int segPath = ((sDrainBytes[1] >> 5) & 0x07) | ((sDrainBytes[2] & 0x07) << 3);
+                        if (segPath == 0) {
+                            sAdasHorizonGen++;
+                            if (sAdasHorizonGen <= 0) sAdasHorizonGen = 1;
+                            horizonReset = true;
+                            stubCount = 0;
+                        }
+                    } else if (type == 0x33) {
+                        int stubPath = ((sDrainBytes[1] >> 5) & 0x07) | ((sDrainBytes[2] & 0x07) << 3);
+                        if (stubPath == 8 && stubCount < ADAS_BATCH_MAX_STUBS) {
+                            int off = (sDrainBytes[0] & 0xff) | ((sDrainBytes[1] & 0x1f) << 8);
+                            int subPath = ((sDrainBytes[2] >> 5) & 0x07) | ((sDrainBytes[3] & 0x07) << 3);
+                            int relProb = (sDrainBytes[3] >> 3) & 0x1f;
+                            int frc = sDrainBytes[4] & 0x07;
+                            int turnAngle = sDrainBytes[5] & 0xff;
+                            int fow = sDrainBytes[6] & 0x0f;
+                            int lanes = (sDrainBytes[6] >> 4) & 0x0f;
+                            int place = sAdasOdo - sAdasLastPosOffset + off;
+                            int ahead = off - sAdasLastPosOffset;
+                            int base = stubCount * 7;
+                            sFwdStubBuf[base] = place;
+                            sFwdStubBuf[base + 1] = ahead;
+                            sFwdStubBuf[base + 2] = subPath;
+                            sFwdStubBuf[base + 3] = relProb;
+                            sFwdStubBuf[base + 4] = turnAngle;
+                            sFwdStubBuf[base + 5] = (frc << 4) | fow;
+                            sFwdStubBuf[base + 6] = lanes;
+                            stubCount++;
+                        }
+                    }
+                }
+            }
+            long now = SystemClock.uptimeMillis();
+            if (sAdasFwdOn && (stubCount > 0 || horizonReset || (posUpdated && now - sLastAdasPosFwdMs >= 500))) {
+                sLastAdasPosFwdMs = now;
+                if (projectionRouteNow() || sAdasFwdForTest) {
+                    int[] packet = new int[7 + stubCount * 7];
+                    packet[0] = sAdasOdo;
+                    packet[1] = sAdasLastPosOffset;
+                    packet[2] = sAdasPosFrc;
+                    packet[3] = sAdasPosFow;
+                    packet[4] = sAdasPosLanes;
+                    packet[5] = sAdasHorizonGen;
+                    packet[6] = stubCount;
+                    if (stubCount > 0) {
+                        System.arraycopy(sFwdStubBuf, 0, packet, 7, stubCount * 7);
+                    }
+                    sLastAdasFwdPacketForTest = packet;
+                    ensureCarLanesSender();
+                    CarLanesItem item = new CarLanesItem("adas", null, packet, lastUp > 0 ? lastUp : now);
+                    if (!sCarLanesQueue.offer(item)) {
+                        sCarLanesQueue.poll();
+                        sCarLanesQueue.offer(item);
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            // Never throw
+        }
+    }
+
+    /** For tests: one pass of the logger thread's ADAS side (the switch, then the ring), run here. */
+    public static void adasTickForTest() {
+        boolean paused = sAdasDrainPausedForTest;
+        sAdasDrainPausedForTest = false;
+        try {
+            adasTick();
+        } finally {
+            sAdasDrainPausedForTest = paused;
+        }
+    }
+
+    /** For tests: drain the ring now (as the logger thread does); paused, the logger thread leaves it to the test. */
+    public static void drainAdasForTest(boolean pauseWorker) {
+        sAdasDrainPausedForTest = pauseWorker;
+        drainAdas();
+    }
+
+    /** For tests: enable or disable cluster ADAS forwarding directly. */
+    public static void setAdasFwdForTest(boolean on) {
+        sAdasFwdForTest = on;
+        sLastAdasCheckTime = Long.MIN_VALUE / 4;
+        refreshAdasSwitch();
+    }
+
+    /** For tests: the last ADAS packet formatted for GPM forwarding, or null. */
+    public static int[] adasFwdPacketForTest() {
+        return sLastAdasFwdPacketForTest;
+    }
+
+    /** For tests: the ring emptied and its counts back to 0, the drain's memory cleared. */
+    public static void resetAdasForTest() {
+        synchronized (ADAS_DRAIN_LOCK) {
+            resetAdasLocked();
+        }
+    }
+
+    private static void resetAdasLocked() {
+        synchronized (ADAS_LOCK) {
+            sAdasHead = 0;
+            sAdasCount = 0;
+            sAdasSeen = 0;
+            sAdasDropped = 0;
+            sAdasCut = 0;
+        }
+        sAdasOdo = 0;
+        sAdasLastPosOffset = 0;
+        sAdasPosFrc = 0;
+        sAdasPosFow = 0;
+        sAdasPosLanes = 0;
+        sAdasHorizonGen = 1;
+        sAdasLastFwdDropped = 0;
+        sLastAdasPosFwdMs = 0;
+        sLastAdasFwdPacketForTest = null;
+    }
+
+    /** For tests: {in the ring, seen, dropped, cut}. */
+    public static long[] adasCountsForTest() {
+        synchronized (ADAS_LOCK) {
+            return new long[]{sAdasCount, sAdasSeen, sAdasDropped, sAdasCut};
+        }
+    }
+
+    private static void ensureWorker() {
+        if (sWorker != null && sWorker.isAlive()) {
+            return;
+        }
+        synchronized (sInitLock) {
+            if (sWorker == null || !sWorker.isAlive()) {
+                sWorker = new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        workerLoop();
+                    }
+                }, "EvergreenNaviLogger");
+                sWorker.setDaemon(true);
+                sWorker.start();
+            }
+        }
+    }
+
+    private static void workerLoop() {
+        while (true) {
+            try {
+                Thread.sleep(sAdasOn ? ADAS_DRAIN_MS : 1000);
+                adasTick();
+            } catch (Throwable t) {
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException ignored) {}
+            }
+        }
     }
 
     /** NativeCall.retCommonStatus, the engine's tunnel state (noteTunnelState). */
@@ -141,6 +484,7 @@ public class LaneLogger {
         while (true) {
             try {
                 CarLanesItem item = sCarLanesQueue.poll(1000, TimeUnit.MILLISECONDS);
+                refreshAdasSwitch();
                 long now = SystemClock.uptimeMillis();
                 processCarLanesStep(getNaviContext(), item, now);
             } catch (Throwable t) {
@@ -182,6 +526,8 @@ public class LaneLogger {
             intent.putExtra("dist", item.dist);
         } else if ("trap".equals(item.kind) && item.dist != null) {
             intent.putExtra("trap", item.dist);
+        } else if ("adas".equals(item.kind) && item.dist != null) {
+            intent.putExtra("adas", item.dist);
         } else if ("tunnel".equals(item.kind) && item.dist != null) {
             intent.putExtra("tunnel", item.dist);
         }
@@ -267,6 +613,12 @@ public class LaneLogger {
      * ar_hud, the trap frame (type 1, its int array) goes to GPM as well.
      */
     public static void noteClusterData(int type, int[] ints) {
+        try {
+            // The driver-assist forwarding's switch (ar_hud), read again at most every 2 s
+            refreshAdasSwitch();
+        } catch (Throwable t) {
+            // Never throw
+        }
         try {
             boolean proj = projectionRouteNow();
             if (sCompassProj && !proj) {

@@ -293,6 +293,7 @@ public class DriveReplayTest {
                 LaneLogger.setLaneBoxForTest(null);
                 LaneLogger.setNightForTest(-1);
                 TurnFormat.setSpeedUnitDirForTest(unitDir);
+                TurnFormat.setAdasEnabledForTest(null);
                 TurnFormat.resetFlagCachesForTest();
                 TurnFormat.onStatus(0);
                 TurnFormat.resetTrapForTest();

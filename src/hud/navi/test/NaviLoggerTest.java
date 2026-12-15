@@ -23,8 +23,11 @@ public class NaviLoggerTest {
             testSwitches();
             testTrapRepeatUnderDistTraffic();
             testTunnelToGpm();
+            testAdasForward();
         } finally {
             props();
+            LaneLogger.setAdasFwdForTest(false);
+            LaneLogger.resetAdasForTest();
         }
         System.out.println("PASS: NaviLoggerTest.");
     }
@@ -231,5 +234,64 @@ public class NaviLoggerTest {
         assertTrue("night_hold off: into a tunnel sends nothing", LaneLogger.tunnelSendCountForTest() == 3);
         LaneLogger.resetTunnelForTest();
         System.out.println("PASS: the tunnel state goes to GPM on each change and every 5 s in one.");
+    }
+
+    private static void testAdasForward() throws Exception {
+        com.mnsoft.navi.util.NaviConfig.sProjectionRoute = false;
+        props("persist.eg.ar_hud", "1");
+        com.mnsoft.navi.d.a.sendClusterData(2, null, null, null, null);
+        LaneLogger.drainAdasForTest(true);
+        LaneLogger.resetAdasForTest();
+
+        // Two POS (posPath=8: off=13 then off=20 -> odo=33), plus POS with posPath=9 (must be ignored),
+        // SEG segPath=8 (non-reset), then SEG segPath=0 reset, and STUB (relProb=9, frc=1, fow=5, lanes=2, ang=8).
+        byte[] pos13 = new byte[]{0x0d, 0x00, 0x01, 0x40, (byte) 0xc0, 0x49, (byte) 0x90, (byte) 0xad};
+        byte[] pos20 = new byte[]{0x14, 0x00, 0x01, 0x40, (byte) 0xc0, 0x49, (byte) 0x90, (byte) 0xad};
+        byte[] posOtherPath = new byte[]{0x32, 0x20, 0x01, 0x40, (byte) 0xc0, 0x49, (byte) 0x90, (byte) 0xad};
+        byte[] segPath8 = new byte[]{0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00};
+        byte[] segPath0 = new byte[]{0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+        byte[] stubExit = new byte[]{(byte) 0xbd, 0x07, 0x21, 0x49, 0x01, 0x08, 0x25, 0x00};
+
+        // Accumulate odometer even while projectionRoute is false; non-reset SEG does not bump horizonGen
+        LaneLogger.tapAdasUnited(0x31, null, null, null, pos13);
+        LaneLogger.tapAdasUnited(0x31, null, null, null, posOtherPath);
+        LaneLogger.tapAdasUnited(0x32, null, null, null, segPath8);
+        LaneLogger.drainAdasForTest(true);
+        assertTrue("no packet sent while projectionRoute=false", LaneLogger.adasFwdPacketForTest() == null);
+
+        // Turn projectionRoute on: segPath=8 + stub must keep gen=1 (kills N1 segPath==8 mutant)
+        com.mnsoft.navi.util.NaviConfig.sProjectionRoute = true;
+        LaneLogger.tapAdasUnited(0x31, null, null, null, pos20);
+        LaneLogger.tapAdasUnited(0x32, null, null, null, segPath8);
+        LaneLogger.tapAdasUnited(0x33, null, null, null, stubExit);
+        LaneLogger.drainAdasForTest(true);
+        int[] pkt = LaneLogger.adasFwdPacketForTest();
+        assertTrue("segPath=8 keeps initial gen=1 and accumulates POS=8 (13+20=33)",
+                pkt != null && pkt[0] == 33 && pkt[1] == 20 && pkt[5] == 1 && pkt[6] == 1);
+
+        // Now send SEG segPath=0 reset + STUB: gen must bump 1 -> 2
+        LaneLogger.tapAdasUnited(0x32, null, null, null, segPath0);
+        LaneLogger.tapAdasUnited(0x33, null, null, null, stubExit);
+        // Non-map types (0x34 PROSHORT) are skipped
+        LaneLogger.tapAdasUnited(0x34, null, null, null, pos13);
+        assertTrue("fwd only keeps 0x31-0x33 only", LaneLogger.adasCountsForTest()[1] == 8);
+        LaneLogger.drainAdasForTest(true);
+        pkt = LaneLogger.adasFwdPacketForTest();
+        assertTrue("segPath=0 bumps gen=2",
+                pkt != null && pkt.length == 14 && pkt[0] == 33 && pkt[1] == 20 && pkt[5] == 2 && pkt[6] == 1);
+        assertTrue("fwd decoded stub place/ahead/sub/rp/ang/frcFow/lanes",
+                pkt[7] == 1994 && pkt[8] == 1961 && pkt[9] == 9 && pkt[10] == 9 && pkt[11] == 8 && pkt[12] == ((1 << 4) | 5) && pkt[13] == 2);
+
+        // Ring drop bumps horizon generation, resets odometer
+        for (int i = 0; i < 260; i++) LaneLogger.tapAdasUnited(0x31, null, null, null, pos13);
+        LaneLogger.drainAdasForTest(true);
+        pkt = LaneLogger.adasFwdPacketForTest();
+        assertTrue("ring drop bumps gen > 2 and restarts odo cleanly", pkt != null && pkt[5] > 2);
+
+        com.mnsoft.navi.util.NaviConfig.sProjectionRoute = false;
+        props();
+        com.mnsoft.navi.d.a.sendClusterData(2, null, null, null, null);
+        LaneLogger.drainAdasForTest(false);
+        System.out.println("PASS: ADAS forward decoding, filtering, horizon gen & drop recovery verified.");
     }
 }
