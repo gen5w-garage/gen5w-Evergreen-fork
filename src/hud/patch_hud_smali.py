@@ -3,11 +3,14 @@
 
 usage: patch_hud_smali.py gpm|navi <base tree> <classes smali> <out tree>
 
-  gpm   HKMC_GPM (Android Auto)
+  gpm   HKMC_GPM (Android Auto): the connection timing behind
+        persist.eg.aa_link (AaLink: for wireless sessions an 8 s ping
+        timeout and a 1 s wait before a reconnect after a connection
+        error, up to 6 unacknowledged video frames), music back after a
+        dropped session (MediaResume), and the custom key's connectivity
+        pop-over closed when GPM brought AA forward for that press
+        (ConnectivityKey).
   navi  HKMC_Navi_ExSL (car navigation)
-
-Neither has edits yet: with no edits and no classes, the out tree is the base
-tree, and src/hud/build.sh gives back the base builds byte for byte.
 
 <base tree> is `baksmali d --api 18` of the turn-by-turn dex the patch set
 held before this work (src/hud/build.sh makes it; see notes/hud-build.md).
@@ -62,15 +65,272 @@ def wrap_method(method, sha256, rename, new):
     return Edit(method, None, new, sha256, rename)
 
 
+GPM_PKG = "Lcom/google/android/projection/sink/navigation/"
+NAVI_PKG = "Lcom/mnsoft/navi/d/"
+
+# Connection timing (AaLink, switch aa_link): each hook passes GPM's own value
+# through AaLink, which gives it back unchanged unless the switch is 1. Each
+# inserts one call and its move-result after the instruction that loads the
+# value; nothing of GPM's is changed or removed.
+AA_LINK = "Lcom/google/android/projection/sink/navigation/AaLink;"
+
+# GalReceiver.init: a wireless session's ping timeout (start mode 2) into
+# mPingTimeoutMs. PeriodicPingChecker ends the session when an answer is that
+# late. The wired branch (start mode 1) is not touched.
+PING_WIRELESS = ("""\
+    const/4 v2, 0x2
+
+    if-ne v1, v2, :cond_1d5
+
+    const-wide/16 v1, 0xbb8
+""", """
+    iput-wide v1, p0, Lcom/google/android/projection/protocol/GalReceiver;->mPingTimeoutMs:J
+""")
+
+# ConnectionHandler.handleMessage, after a wireless connection error: the wait
+# passed to sendWifiReconnectMessage before it tries again.
+WIFI_RETRY = ("""\
+    const-string v4, "Connection Error - retry Wireless connection"
+
+    invoke-static {v0, v4}, Lcom/google/android/projection/sink/c/k;->d(Ljava/lang/String;Ljava/lang/String;)V
+
+    iget-object v0, p0, Lcom/google/android/projection/service/GalReceiverService$ConnectionHandler;->this$0:Lcom/google/android/projection/service/GalReceiverService;
+
+    const/16 v4, 0xbb8
+""", """
+    # invokes: Lcom/google/android/projection/service/GalReceiverService;->sendWifiReconnectMessage(I)V
+    invoke-static {v0, v4}, Lcom/google/android/projection/service/GalReceiverService;->access$6700(Lcom/google/android/projection/service/GalReceiverService;I)V
+""")
+
+# VideoSink.init: how many video frames may wait for the phone's acknowledgement.
+MAX_UNACKED = ("""\
+    const/4 v0, 0x4
+""", """
+    invoke-virtual {p0, v0}, Lcom/google/android/projection/protocol/VideoSink;->nativeSetMaxUnackedFrames(I)V
+""")
+
+
+def pass_through(method, anchor, call, wide=False):
+    """Between the two halves of anchor: GPM's value (v<n>, or the pair from
+    v<n>) through call, back into the same register."""
+    load, use = anchor
+    reg = load.split()[-2].rstrip(",")
+    regs = f"{reg}, v{int(reg[1:]) + 1}" if wide else reg
+    return replace(method, load + use, load + f"""
+    invoke-static {{{regs}}}, {AA_LINK}->{call}
+
+    move-result{"-wide" if wide else ""} {reg}
+""" + use)
+
+
 # Each app's edits: (smali path in the tree, [edits]) per class, applied in order.
-GPM_EDITS = []
-NAVI_EDITS = []
+GPM_EDITS = [
+    # A wireless session's ping timeout (aa_link: 8 s; GPM's 3 s). Wired is
+    # left alone.
+    ("com/google/android/projection/protocol/GalReceiver.smali", [
+        pass_through(".method public init(Lcom/google/android/projection/protocol/VideoSink$ProjectionListener;Lcom/google/android/projection/protocol/AudioSink$AudioListener;Lcom/google/android/projection/protocol/GalReceiver$AudioFocusListener;Lcom/google/android/projection/protocol/PhoneStatus$PhoneStatusListener;Lcom/google/android/projection/protocol/NavigationStatus$NavigationStatusListener;Landroid/content/Context;Lcom/google/android/projection/protocol/GalReceiver$ByeByeHandler;Lcom/google/android/projection/protocol/MediaPlaybackStatus$MediaPlaybackStatusListener;[ILcom/google/android/projection/protocol/GalReceiver$UserSwitchListener;Ljava/lang/String;ILcom/google/android/projection/protocol/GalReceiver$AppMessageListener;)V",
+                     PING_WIRELESS, "pingTimeoutMs(J)J", wide=True),
+    ]),
+    # The wait before the next try after a wireless connection error (aa_link:
+    # 1 s; GPM's 3 s). The other caller (no wait) is left alone.
+    ("com/google/android/projection/service/GalReceiverService$ConnectionHandler.smali", [
+        pass_through(".method public handleMessage(Landroid/os/Message;)V", WIFI_RETRY, "retryMs(I)I"),
+    ]),
+    # Music back after a drop (MediaResume) and pre-AA custom-key pop-over close
+    # (ConnectivityKey): each session's start and end, and the playback state of
+    # each media status GPM takes.
+    ("com/google/android/projection/service/GalConnectionSession.smali", [
+        ins_after(".method public final initializeGal()V",
+"""\
+    .registers 4
+""",
+"""\
+
+    invoke-static {p0}, Lcom/google/android/projection/sink/navigation/MediaResume;->onSessionStart(Ljava/lang/Object;)V
+"""),
+        ins_before(".method public final initializeGal()V",
+"""\
+    invoke-direct {p0}, Lcom/google/android/projection/service/GalConnectionSession;->initGal()V
+""",
+"""\
+    iget-object v0, p0, Lcom/google/android/projection/service/GalConnectionSession;->mContext:Landroid/content/Context;
+
+    iget-object v1, p0, Lcom/google/android/projection/service/GalConnectionSession;->mUtils:Lcom/google/android/projection/sink/d/d;
+
+    invoke-static {v0, v1}, Lcom/google/android/projection/sink/navigation/ConnectivityKey;->onSessionStart(Landroid/content/Context;Lcom/google/android/projection/sink/d/d;)V
+
+"""),
+        ins_after(".method public final finalizeGal(Z)V",
+"""\
+    .registers 7
+""",
+"""\
+
+    invoke-static {p0}, Lcom/google/android/projection/sink/navigation/MediaResume;->onSessionEnd(Ljava/lang/Object;)V
+"""),
+        ins_before(".method public final finalizeGal(Z)V",
+"""\
+    invoke-direct {p0}, Lcom/google/android/projection/service/GalConnectionSession;->setEnableKeyEvent()V
+""",
+"""\
+    invoke-static {}, Lcom/google/android/projection/sink/navigation/ConnectivityKey;->onSessionEnd()V
+
+"""),
+    ]),
+    ("com/google/android/projection/service/GalConnectionSession$3.smali", [
+        ins_before(".method public onMediaStatus(ILjava/lang/String;IZZZ)V",
+"""\
+    iget-object v7, p0, Lcom/google/android/projection/service/GalConnectionSession$3;->mediaStatusLock:Ljava/lang/Object;
+""",
+"""\
+    iget-object v0, p0, Lcom/google/android/projection/service/GalConnectionSession$3;->this$0:Lcom/google/android/projection/service/GalConnectionSession;
+
+    invoke-static {v0, p1}, Lcom/google/android/projection/sink/navigation/MediaResume;->onMediaStatus(Ljava/lang/Object;I)V
+
+"""),
+    ]),
+    # The custom key's connectivity pop-over, closed when the press found AA
+    # not in front and GPM brought it forward (ConnectivityKey): every key
+    # event with GPM's utilities (for its AA-in-front check), the shortcut
+    # just before GPM starts AA's screen, and every activity start and resume.
+    ("com/google/android/projection/service/GalReceiverService$6.smali", [
+        ins_after(".method public onAllKeyForService(IIIIIIIZ)V",
+"""\
+    .registers 14
+""",
+"""\
+
+    iget-object v0, p0, Lcom/google/android/projection/service/GalReceiverService$6;->this$0:Lcom/google/android/projection/service/GalReceiverService;
+
+    invoke-static {v0}, Lcom/google/android/projection/service/GalReceiverService;->access$600(Lcom/google/android/projection/service/GalReceiverService;)Lcom/google/android/projection/sink/d/d;
+
+    move-result-object v0
+
+    invoke-static {v0, p1, p4, p7}, Lcom/google/android/projection/sink/navigation/ConnectivityKey;->onKey(Lcom/google/android/projection/sink/d/d;III)V
+"""),
+    ]),
+    ("com/google/android/projection/service/GalReceiverService$13.smali", [
+        ins_before(".method public onReceive(Landroid/content/Context;Landroid/content/Intent;)V",
+"""\
+    # invokes: Lcom/google/android/projection/service/GalReceiverService;->startMainActivity(I)V
+    invoke-static {v1, v0}, Lcom/google/android/projection/service/GalReceiverService;->access$10100(Lcom/google/android/projection/service/GalReceiverService;I)V
+""",
+"""\
+    invoke-static {p2}, Lcom/google/android/projection/sink/navigation/ConnectivityKey;->onShortcut(Landroid/content/Intent;)V
+
+"""),
+    ]),
+    ("com/google/android/projection/service/GalReceiverService$3.smali", [
+        ins_after(".method public onActivityStarting(Landroid/content/Intent;)V",
+"""\
+    .registers 6
+""",
+"""\
+
+    invoke-static {p1}, Lcom/google/android/projection/sink/navigation/ConnectivityKey;->onActivityStarting(Landroid/content/Intent;)V
+"""),
+        ins_after(".method public onActivityResume(Ljava/lang/String;Ljava/lang/String;)V",
+"""\
+    .registers 12
+""",
+"""\
+
+    iget-object v2, p0, Lcom/google/android/projection/service/GalReceiverService$3;->this$0:Lcom/google/android/projection/service/GalReceiverService;
+
+    invoke-static {v2, p1, p2}, Lcom/google/android/projection/sink/navigation/ConnectivityKey;->onActivityResume(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)V
+"""),
+    ]),
+    ("com/google/android/projection/protocol/VideoSink.smali", [
+        # Video frames that may wait for the phone's acknowledgement (aa_link:
+        # 6; GPM's 4).
+        pass_through(".method public init(IJ)Z", MAX_UNACKED, "maxUnackedFrames(I)I"),
+        # AA density override: persist.eg.aa_dpi (100-320) scales the density
+        # GPM offers the phone (p3).
+        ins_after(".method public nearestVideoConfiguration(IIIIII)V",
+"""\
+    .registers 16
+""",
+"""\
+
+    invoke-static {p1, p2, p3}, Lcom/google/android/projection/sink/navigation/LaneLogger;->overrideDensity(III)I
+
+    move-result p3
+"""),
+    ]),
+    # Day/night (b/l) goes through LaneLogger.nightFor.
+    ("com/google/android/projection/sink/b/l.smali", [
+        ins_before(".method public final setNightMode(I)V",
+"""\
+    return-void
+""",
+"""\
+    iget-boolean v0, p0, Lcom/google/android/projection/sink/b/l;->nZ:Z
+
+    invoke-static {p0, p1, v0}, Lcom/google/android/projection/sink/navigation/LaneLogger;->nightFor(Ljava/lang/Object;IZ)Z
+
+    move-result v0
+
+    iput-boolean v0, p0, Lcom/google/android/projection/sink/b/l;->nZ:Z
+
+"""),
+    ]),
+    # The turn-by-turn manager.
+    ("com/google/android/projection/sink/navigation/GpmNaviTBTManager.smali", [
+        # Teardown (also stop below): stop the car lanes receiver.
+        ins_after(".method public destroy()V",
+"""\
+    .registers 3
+""",
+"""\
+
+    invoke-static {}, Lcom/google/android/projection/sink/navigation/LaneLogger;->stopCarLanes()V
+"""),
+        # Start the car lanes receiver.
+        replace(".method public start()V",
+"""\
+    .registers 2
+
+""",
+"""\
+    .registers 3
+
+    iget-object v0, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mContext:Landroid/content/Context;
+
+    invoke-static {v0}, Lcom/google/android/projection/sink/navigation/LaneLogger;->startCarLanes(Landroid/content/Context;)V
+
+"""),
+        ins_after(".method public stop()V",
+"""\
+    .registers 2
+""",
+"""\
+
+    invoke-static {}, Lcom/google/android/projection/sink/navigation/LaneLogger;->stopCarLanes()V
+"""),
+    ]),
+]
+
+
+NAVI_EDITS = [
+    # The engine's tunnel state (to GPM, for day and night).
+    ("com/mnsoft/navi/NativeCall.smali", [
+        ins_after(".method public static retCommonStatus(IIILjava/lang/String;)I",
+"""\
+    :sswitch_9df
+""",
+"""\
+    invoke-static {p1}, Lcom/mnsoft/navi/d/LaneLogger;->logTunnelEnterState(I)V
+
+"""),
+    ]),
+]
 
 
 # Each app's edits, and the classes of ours they may call (smali descriptors).
 APPS = {
-    "gpm": (GPM_EDITS, ()),
-    "navi": (NAVI_EDITS, ()),
+    "gpm": (GPM_EDITS, (GPM_PKG + "LaneLogger;", GPM_PKG + "MediaResume;",
+                        GPM_PKG + "ConnectivityKey;", GPM_PKG + "AaLink;")),
+    "navi": (NAVI_EDITS, (NAVI_PKG + "LaneLogger;",)),
 }
 
 CALL = re.compile(r"(L[\w/$]+;)->([\w$<>]+)(\([^)]*\)\S+)")
@@ -223,7 +483,11 @@ def check_app_calls(out, classes):
 
 # What our classes reach in the app's own by name at run time (reflection), which the call check
 # above can't see: (class, method) and (class, field).
-REFLECTED = {}
+REFLECTED = {
+    "gpm": ([("Lcom/google/android/projection/sink/b/l;", "setNightMode(I)V"),
+             ("Lcom/google/android/projection/sink/b/l;", "v(I)V")],
+            [("Lcom/google/android/projection/protocol/SensorSource;", "SENSOR_TYPE_NIGHT_MODE:I")]),
+}
 
 
 def check_reflected(out, app):

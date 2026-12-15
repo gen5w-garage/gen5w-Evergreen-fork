@@ -277,6 +277,11 @@ jobs:
       - name: EV code on the JVM (preconditioning, log rows, capacity scaling)
         run: sh ev/gpm-ev/test/run.sh
 
+      - name: HUD on the JVM (switches)
+        run: |
+          sh src/hud/gpm/test/run.sh
+          sh src/hud/navi/test/run.sh
+
       - name: HUD build steps on a made-up app (odexdex, delta, baksmali, the smali edits, smali, mkdelta)
         run: |
           sudo apt-get install -y -qq libsmali-java > /dev/null
