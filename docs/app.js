@@ -215,7 +215,7 @@ function renderCars(wanted) {
     const cars = wanted.cars.slice().sort((a, b) => (b.priority ? 1 : 0) - (a.priority ? 1 : 0));
     for (const c of cars) rows.push({ car: c.brand + " " + c.model, sub: [(c.variants || []).join(", "), c.note].filter(Boolean).join(" · "),
       years: c.years || "–", regions: c.regions.join(", "), firmware: c.firmware, status: c.priority ? "priority" : "wanted",
-      notes: "Wireless Android Auto installs now (basic mode). Turn-by-turn and wireless CarPlay need one owner's report." });
+      notes: c.notes || "Wireless Android Auto installs now (basic mode). Turn-by-turn and wireless CarPlay need one owner's report." });
   }
   for (const r of rows) {
     const tr = document.createElement("tr");

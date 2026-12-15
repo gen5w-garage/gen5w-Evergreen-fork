@@ -1,5 +1,5 @@
 {
- "updated": "2026-10-25",
+ "updated": "2026-12-15",
  "scope": "US and Canada, Gen5W head units (ccNC models excluded)",
  "cars": [
   {
@@ -78,7 +78,9 @@
     "US"
    ],
    "firmware": "US 260507 · CA 260206",
-   "priority": true
+   "priority": true,
+   "note": "SG2EV, SG2HEV and SG2PHEV.USA: likely to take the universal build",
+   "notes": "US cars on SG2 (SG2EV, SG2HEV, SG2PHEV.USA): the CarPlay, Android Auto and iAP2 apps are byte for byte the Kia Sportage's (US 260507) in another project's published file lists, so the universal build should install in full mode. The installer also checks the car navigation app and the Android Auto library, which those lists don't cover, and stays in basic mode if either differs. Other cars: wireless Android Auto installs now (basic mode); turn-by-turn and wireless CarPlay need one owner's report."
   },
   {
    "brand": "Kia",
@@ -110,7 +112,9 @@
     "US"
    ],
    "firmware": "US 260507 · CA 260206",
-   "priority": true
+   "priority": true,
+   "note": "NQ5PHEV.USA: likely to take the universal build",
+   "notes": "The US Sportage and Sportage Hybrid have a build (above). The US Plug-in Hybrid (NQ5PHEV.USA): the CarPlay, Android Auto and iAP2 apps are byte for byte the Kia Sportage's (US 260507) in another project's published file lists, so the universal build should install in full mode. The installer also checks the car navigation app and the Android Auto library, which those lists don't cover, and stays in basic mode if either differs. Other cars: wireless Android Auto installs now (basic mode); turn-by-turn and wireless CarPlay need one owner's report."
   },
   {
    "brand": "Kia",
@@ -124,7 +128,9 @@
     "US"
    ],
    "firmware": "US 260507 · CA 260206",
-   "priority": true
+   "priority": true,
+   "note": "ONPE.USA: likely to take the universal build",
+   "notes": "The US facelift (ONPE.USA): the CarPlay, Android Auto and iAP2 apps are byte for byte the Kia Sportage's (US 260507) in another project's published file lists, so the universal build should install in full mode. The installer also checks the car navigation app and the Android Auto library, which those lists don't cover, and stays in basic mode if either differs. Other cars: wireless Android Auto installs now (basic mode); turn-by-turn and wireless CarPlay need one owner's report."
   },
   {
    "brand": "Genesis",
@@ -272,7 +278,9 @@
     "US"
    ],
    "firmware": "US 260507 · CA 260206",
-   "priority": false
+   "priority": false,
+   "note": "KA4.USA and KA423.USA: likely to take the universal build",
+   "notes": "US cars (KA4.USA, KA423.USA): the CarPlay, Android Auto and iAP2 apps are byte for byte the Kia Sportage's (US 260507) in another project's published file lists, so the universal build should install in full mode. The installer also checks the car navigation app and the Android Auto library, which those lists don't cover, and stays in basic mode if either differs. Other cars: wireless Android Auto installs now (basic mode); turn-by-turn and wireless CarPlay need one owner's report."
   },
   {
    "brand": "Kia",
@@ -286,7 +294,9 @@
     "US"
    ],
    "firmware": "US 260507 · CA 260206",
-   "priority": false
+   "priority": false,
+   "note": "BDPE.USA: likely to take the universal build",
+   "notes": "US cars (BDPE.USA): the CarPlay, Android Auto and iAP2 apps are byte for byte the Kia Sportage's (US 260507) in another project's published file lists, so the universal build should install in full mode. The installer also checks the car navigation app and the Android Auto library, which those lists don't cover, and stays in basic mode if either differs. Other cars: wireless Android Auto installs now (basic mode); turn-by-turn and wireless CarPlay need one owner's report."
   },
   {
    "brand": "Kia",
@@ -314,7 +324,9 @@
     "US"
    ],
    "firmware": "US 260507 · CA 260206",
-   "priority": false
+   "priority": false,
+   "note": "SP2PE.USA: likely to take the universal build",
+   "notes": "The US facelift (SP2PE.USA): the CarPlay, Android Auto and iAP2 apps are byte for byte the Kia Sportage's (US 260507) in another project's published file lists, so the universal build should install in full mode. The installer also checks the car navigation app and the Android Auto library, which those lists don't cover, and stays in basic mode if either differs. Other cars: wireless Android Auto installs now (basic mode); turn-by-turn and wireless CarPlay need one owner's report."
   },
   {
    "brand": "Kia",
@@ -329,7 +341,9 @@
     "US"
    ],
    "firmware": "US 260507 · CA 260206",
-   "priority": false
+   "priority": false,
+   "note": "SK3PE.USA: likely to take the universal build",
+   "notes": "The US facelift (SK3PE.USA): the CarPlay, Android Auto and iAP2 apps are byte for byte the Kia Sportage's (US 260507) in another project's published file lists, so the universal build should install in full mode. The installer also checks the car navigation app and the Android Auto library, which those lists don't cover, and stays in basic mode if either differs. Other cars: wireless Android Auto installs now (basic mode); turn-by-turn and wireless CarPlay need one owner's report."
   },
   {
    "brand": "Kia",
