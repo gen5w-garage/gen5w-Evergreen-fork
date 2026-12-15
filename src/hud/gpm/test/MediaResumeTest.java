@@ -88,6 +88,7 @@ public class MediaResumeTest {
     }
 
     public static void main(String[] args) throws Exception {
+        com.google.android.projection.sink.navigation.TurnFormat.setSpeedUnitDirForTest(new java.io.File("/proc/evergreen-speed-unit-cannot-write"));
         System.out.println("Running MediaResumeTest...");
         try {
             testFreshStart();

@@ -11,7 +11,8 @@ import java.util.Map;
  *   GPM's empty frames before the first turn shown (the replay is within minutes of a start:
  *   TurnFormat.sendTBT);
  * - the HUD distance is GPM's own;
- * - nothing of ours sends a lane frame, a lane distance or a trap frame (the bar).
+ * - nothing of ours sends a lane frame, a lane distance or a trap frame (the bar), though the
+ *   replay still hands TurnFormat the car's trap frames.
  *
  *   java SwitchesOffReplayTest test/fixtures
  */

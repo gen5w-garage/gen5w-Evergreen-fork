@@ -20,6 +20,7 @@ public class NaviLoggerTest {
         try {
             testAllOff();
             testCompassAfterRoute();
+            testTrapRepeatUnderDistTraffic();
             testTunnelToGpm();
         } finally {
             props();
@@ -28,8 +29,8 @@ public class NaviLoggerTest {
     }
 
     /**
-     * Every switch unset: the hooks the navigation app calls send nothing to GPM (the tunnel
-     * state) and don't start its sender, and the lane frame
+     * Every switch unset: the hooks the navigation app calls send nothing to GPM (the trap frames,
+     * the tunnel state) and don't start its sender, and the lane frame
      * dropped under phone guidance stays dropped (patch_smali_test.py). The car's compass, dropped
      * under phone guidance, goes to the car once when the route ends.
      */
@@ -48,6 +49,7 @@ public class NaviLoggerTest {
         route(false);
         LaneLogger.processCarLanesDistForTest(null, android.os.SystemClock.uptimeMillis() + 60000L);
         Thread.sleep(50);
+        assertTrue("every switch off: no trap frame for GPM", LaneLogger.getTrapSendCountForTest() == 0);
         assertTrue("every switch off: no tunnel state for GPM", LaneLogger.tunnelSendCountForTest() == 0);
         assertTrue("every switch off: GPM's sender not started", !LaneLogger.carLanesSenderStartedForTest());
         waitFor(4000, () -> com.mnsoft.navi.d.a.sCompassSent == sent + 1 && !LaneLogger.compassThreadForTest());
@@ -142,6 +144,32 @@ public class NaviLoggerTest {
     private static void waitFor(long ms, Cond c) throws Exception {
         long end = System.currentTimeMillis() + ms;
         while (!c.ok() && System.currentTimeMillis() < end) Thread.sleep(20);
+    }
+
+    private static void testTrapRepeatUnderDistTraffic() {
+        props("persist.eg.ar_hud", "1");
+        com.mnsoft.navi.util.NaviConfig.sProjectionRoute = true;
+        int[] trap = new int[22];
+        trap[8] = 35;
+        // From the clock and a minute ahead: the live sender's checks use the clock, so it never
+        // finds this trap due while the test runs.
+        long base = android.os.SystemClock.uptimeMillis() + 60000L;
+        LaneLogger.setLastTrapForTest(trap, base);
+        for (long t = base + 600L; t < base + 5000L; t += 600L) {
+            LaneLogger.processCarLanesDistForTest(new int[]{300, 3, 0}, t);
+        }
+        assertTrue("trap not repeated before 5 s", LaneLogger.getTrapSendCountForTest() == 0);
+        LaneLogger.processCarLanesDistForTest(new int[]{250, 3, 0}, base + 5000L);
+        assertTrue("trap repeated at 5 s despite continuous distance traffic", LaneLogger.getTrapSendCountForTest() == 1);
+        props();
+        LaneLogger.processCarLanesDistForTest(new int[]{200, 3, 0}, base + 11000L);
+        assertTrue("ar_hud turned off: not repeated", LaneLogger.getTrapSendCountForTest() == 1);
+        LaneLogger.noteClusterData(1, trap);
+        LaneLogger.processCarLanesDistForTest(new int[]{150, 3, 0}, base + 17000L);
+        assertTrue("ar_hud off: a new trap frame is not kept for GPM", LaneLogger.getTrapSendCountForTest() == 1);
+        com.mnsoft.navi.util.NaviConfig.sProjectionRoute = false;
+        LaneLogger.setLastTrapForTest(null, 0);
+        System.out.println("PASS: 5 s trap repeat fires even under continuous distance traffic.");
     }
 
     private static boolean tunnelSends(int want) throws Exception {
