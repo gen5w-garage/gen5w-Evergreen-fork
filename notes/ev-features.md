@@ -79,6 +79,26 @@ car gets **one GPM build that already includes turn-by-turn and EV**:
 - **Compatibility page:** its `built` lists already accept several md5s per
   file, so both variants count as "already installed".
 
+### Battery % and range
+
+Maps works out the arrival % from the energy model (sensor 23), whose battery
+is the BMS's usable energy, so its % runs below the dash's (the dash still
+shows about 2% at 0 Wh). Two more sensors close the gap, sent with sensor 23
+every 5 s by `EvModelSender`:
+
+- **Sensor 26, the battery % curve** (`EvBatteryCurve`): usable-energy % to the
+  dash's %, through three points: 0.1% to the dash's 2%, the live point
+  (available over learned capacity Wh, and `DISPLAY_SOC`), and 99.9% to 100%.
+  Maps then shows the arrival % on the dash's scale.
+- **Sensor 6, fuel data:** the dash's battery % (cut to a whole percent, as the
+  dash shows it) and range in km (`VCU_DTE_BASE`), for apps that read them,
+  such as ABRP. A range outside 1..999 km is left out.
+
+After a failed read both keep the last good % for 30 s, then send none. The
+library accepts sensor types up to 26 (`ev/tools/patch_library.py`), and GPM
+registers 26 and 6 with 23 (`ev/tools/patch_gpm_smali.py`). Tested on the host
+by `EvMapsSocTest`.
+
 ### Logging service
 
 **Done.** egmp-aa-ev-feat's `evlog-offload.sh` is now `svc/evlog-offload.sh`, a `[service.0]` in Evergreen's
@@ -129,8 +149,8 @@ the Ioniq 5 US 260507 on 2026-11-04; to redo it (or for another car):
    and check them against the manifest (GPM APK `0308224b…` on 260507, the same base
    egmp-aa-ev-feat was built on; library `afbfd0e6…`, which is egmp-aa-ev-feat's
    `c08410a8…` with the road-name cut helper fixed).
-4. **Library:** `ev/tools/patch_library.py <tbt lib> <out>` (result `ff8c82e6…`;
-   `37cbe6bf…` from `c08410a8…`).
+4. **Library:** `ev/tools/patch_library.py <tbt lib> <out>` (result `d83e9f44…`;
+   `7ada7d23…` from `c08410a8…`).
 5. **GPM:** `baksmali d --api 18` the turn-by-turn dex into
    `ev/private/car-current-leafia105/smali-gpm`, then `sh ev/gpm-ev/build.sh`,
    `ev/tools/patch_gpm_smali.py`, `smali a -j 1 --api 18 -o <dex> ev/build/gpm-smali`,

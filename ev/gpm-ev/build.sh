@@ -15,8 +15,8 @@ mkdir -p build/classes build/dex
 javac -source 8 -target 8 \
     -bootclasspath "$ANDROID_HOME/platforms/android-19/android.jar" \
     -d build/classes \
-    src/$PKG/EvModelSender.java src/$PKG/EvModelTemplate.java src/$PKG/EvLogger.java \
-    src/$PKG/EvCar.java src/$PKG/EvDriveLog.java src/$PKG/EvRowAgg.java \
+    src/$PKG/EvModelSender.java src/$PKG/EvModelTemplate.java src/$PKG/EvBatteryCurve.java \
+    src/$PKG/EvLogger.java src/$PKG/EvCar.java src/$PKG/EvDriveLog.java src/$PKG/EvRowAgg.java \
     src/$PKG/NavProto.java src/$PKG/PrecondCore.java src/$PKG/Precond.java \
     stubs/$PKG/SensorSource.java \
     stubs/com/hkmc/cluster/NavigationCluster.java \
@@ -27,6 +27,7 @@ javac -source 8 -target 8 \
 "$ANDROID_HOME/build-tools/34.0.0/d8" --min-api 19 --output build/dex \
     build/classes/$PKG/EvModelSender*.class \
     "build/classes/$PKG/EvModelTemplate.class" \
+    build/classes/$PKG/EvBatteryCurve*.class \
     build/classes/$PKG/EvLogger*.class \
     build/classes/$PKG/EvCar*.class \
     build/classes/$PKG/EvDriveLog*.class \

@@ -4,7 +4,9 @@ import android.util.Base64;
 import android.util.Log;
 
 /**
- * Periodic sender for the vehicle energy model (sensor 23).
+ * Periodic sender for the vehicle energy model (sensor 23), the battery %
+ * curve (sensor 26, EvBatteryCurve) and live fuel data (sensor 6: the dash's
+ * battery % and range, for apps such as ABRP).
  *
  * Started from SensorSource.init() and stopped from SensorSource.shutdown().
  * Every PERIOD_MS it builds a SensorBatch message from EvModelTemplate (a
@@ -75,6 +77,10 @@ public final class EvModelSender {
     private static byte[] sScaled;          // sTemplate scaled for sScaledCapWh
     private static int sScaledCapWh = -1;
     private static int sLastGoodHalfPct = -1;
+    private static long sLastGoodAtMs = Long.MIN_VALUE;  // EvCar.now() of that read
+    // Sensors 6 and 26 show the driver a battery %: after a failed read they
+    // keep the last good one this long, then send none.
+    static final long SOC_HOLD_MS = 30000;
 
     private EvModelSender() {}
 
@@ -118,6 +124,9 @@ public final class EvModelSender {
             sRoadA = Float.NaN;
         }
         if (t != null) {
+            // Wake it from its sleep, so it ends now and a quick restart
+            // doesn't run two loops.
+            t.interrupt();
             try {
                 t.join(2000);
             } catch (InterruptedException e) {
@@ -192,13 +201,69 @@ public final class EvModelSender {
         writeFloatLe(msg, EvModelTemplate.ROAD_A_OFFSET, roadA);
         writeFloatLe(msg, EvModelTemplate.ROAD_C_OFFSET, roadC());
         int rc = sSource.sendRawMessage(msg);
+        int shownHalfPct = shownSocHalfPct(halfPct, sLastGoodAtMs, EvCar.now());
+        byte[] curveMsg = EvBatteryCurve.buildMessage(shownHalfPct, availWh, cap);
+        int curveRc = curveMsg != null ? sSource.sendRawMessage(curveMsg) : -1;
+        int fuelRc = sendFuelLocked(sSource, shownHalfPct, EvCar.dteShownKm());
         sRoadA = roadA;
         Log.i(TAG, "energy model sent: " + wh + " Wh of " + cap
                 + " Wh (" + capacitySource() + "), soc=" + halfPct
                 + "/200, enrg=" + sEnergyRaw + ", rc=" + rc
+                + ", curveRc=" + curveRc + ", fuelRc=" + fuelRc
                 + ", out=" + (outOk ? String.valueOf(outC) : "?")
                 + "C, A=" + Math.round(roadA) + "N, C=" + roadC() + ", "
                 + EvCar.navSummary());
+    }
+
+    /**
+     * DISPLAY_SOC for the battery % the driver sees (sensors 6 and 26): the
+     * value read, or -1 once the last good read is older than SOC_HOLD_MS.
+     */
+    static int shownSocHalfPct(int halfPct, long lastGoodAtMs, long nowMs) {
+        if (halfPct < 0 || lastGoodAtMs == Long.MIN_VALUE
+                || nowMs - lastGoodAtMs > SOC_HOLD_MS) {
+            return -1;
+        }
+        return halfPct;
+    }
+
+    /**
+     * Sensor 6 FuelData: the dash's battery % and range. The dash shows
+     * DISPLAY_SOC cut to a whole percent (72% at 72.5). The range is in km,
+     * as the receiver library passes it on unscaled (Google's desktop head
+     * unit takes it in km too); dteKm <= 0 (waking up) or >= 1000 (0xFFFF)
+     * isn't sent.
+     */
+    static int sendFuelLocked(SensorSource source, int halfPct, int dteKm) {
+        if (source == null) {
+            return -1;
+        }
+        boolean hasPercent = halfPct >= 0 && halfPct <= 200;
+        int pct = hasPercent ? Math.min(100, halfPct / 2) : 0;
+        boolean hasRange = dteKm > 0 && dteKm < 1000;
+        int rangeKm = hasRange ? dteKm : 0;
+        if (!hasPercent && !hasRange) {
+            return -1;
+        }
+        boolean lowWarning = hasPercent && pct <= 10;
+        return source.reportFuelData(hasPercent, pct, hasRange, rangeKm,
+                hasPercent, lowWarning);
+    }
+
+    static void tickOnceForTest(SensorSource source) {
+        synchronized (LOCK) {
+            SensorSource prev = sSource;
+            sSource = source;
+            try {
+                if (sTemplate == null) {
+                    sTemplate = Base64.decode(EvModelTemplate.TEMPLATE_B64,
+                            Base64.DEFAULT);
+                }
+                tickLocked();
+            } finally {
+                sSource = prev;
+            }
+        }
     }
 
     private static int sTickFailures;
@@ -313,6 +378,7 @@ public final class EvModelSender {
             return sLastGoodHalfPct;
         }
         sLastGoodHalfPct = halfPct;
+        sLastGoodAtMs = EvCar.now();
         return halfPct;
     }
 

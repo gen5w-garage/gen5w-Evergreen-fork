@@ -5,4 +5,10 @@ public class SensorSource {
     public int sendRawMessage(byte[] msg) {
         return 0;
     }
+
+    public int reportFuelData(boolean hasPercent, int percent,
+            boolean hasRange, int rangeKm,
+            boolean hasLowWarning, boolean lowWarning) {
+        return 0;
+    }
 }

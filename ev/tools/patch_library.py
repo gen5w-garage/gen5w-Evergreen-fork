@@ -6,8 +6,8 @@ of Leafia v1.0.5's patched library (md5 c08410a8d32a615b1aa805cd8a243d52), or of
 Evergreen's build of it with the road-name cut helper fixed (md5
 afbfd0e6532b8c846a07bf00b3842488; only that helper differs):
 
-  1. SensorType_IsValid (0x144ec2): cmp r0,#20 -> cmp r0,#22
-     so a type-23 SensorRequest parses instead of being dropped.
+  1. SensorType_IsValid (0x144ec2): cmp r0,#20 -> cmp r0,#25
+     so a SensorRequest of type 23 or 26 parses instead of being dropped.
   2. handleSensorRequest default branch (0xbb29e): mvn.w r7,#8 -> mov.w r7,#0
      so registered sensors outside 1..21 get a SUCCESS reply instead of -9.
   3. SensorSource::reportDiagnosticsData (0xbb638): push.w -> b.w 0xb1972
@@ -66,8 +66,8 @@ PATCHES = [
     (
         0x144EC2,
         bytes.fromhex("1428"),  # cmp r0, #20
-        bytes.fromhex("1628"),  # cmp r0, #22  -> types 1..23 valid
-        "SensorType_IsValid: accept sensor types 1..23",
+        bytes.fromhex("1928"),  # cmp r0, #25  -> types 1..26 valid
+        "SensorType_IsValid: accept sensor types 1..26",
     ),
     (
         0xBB29E,

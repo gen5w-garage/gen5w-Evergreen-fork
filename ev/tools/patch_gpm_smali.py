@@ -7,13 +7,16 @@ the compiled EvModelSender/EvModelTemplate classes, and edits SensorSource.smali
 
   1. init(): force fuel types {10 (FUEL_TYPE_ELECTRIC)} and EV connectors
      {4 (COMBO_1), 1 (J1772)} instead of the UNKNOWN arrays GalReceiver passes.
-  2. init(): after the normal sensor registration loop, register sensor 23
-     (SENSOR_VEHICLE_ENERGY_MODEL_DATA) and start EvModelSender.
+  2. init(): after the normal sensor registration loop, register sensors 23
+     (SENSOR_VEHICLE_ENERGY_MODEL_DATA), 26 (the battery % curve) and 6
+     (FuelData) and start EvModelSender.
   3. shutdown(): stop EvModelSender before nativeShutdown() frees the native
      SensorSource object.
   4. New method sendRawMessage([B)I: exposes nativeReportDiagnosticsData so
      EvModelSender can queue a whole raw AA message (the patched library
      tail-branches it into ProtocolEndpointBase::queueOutgoing).
+  5. New method reportFuelData(ZIZIZZ)I: exposes nativeReportFuelData for
+     sensor 6 (percent, range in km, low-fuel warning).
 
   5. shutdown(): also stop Precond (cancel an owned preconditioning request).
 
@@ -148,14 +151,14 @@ INIT_ARRAYS_NEW = """\
     invoke-direct/range {v0 .. v6}, Lcom/google/android/projection/protocol/SensorSource;->nativeInit(IJI[I[I)I
 """
 
-# --- Edit 2: register sensor 23 and start the sender ------------------------
+# --- Edit 2: register sensors 23, 26 and 6 and start the sender -------------
 REGISTER_OLD = """\
     :cond_1c
     iget-object v0, p0, Lcom/google/android/projection/protocol/SensorSource;->mGalReceiver:Lcom/google/android/projection/protocol/GalReceiver;
 """
 REGISTER_NEW = """\
     :cond_1c
-    # EV patch: register sensor 23 and start the sender (skipped when off)
+    # EV patch: register sensors 23, 26 and 6 and start the sender (skipped when off)
     const-string v0, "persist.gpm.ev.off"
 
     const-string v1, "0"
@@ -173,6 +176,14 @@ REGISTER_NEW = """\
     if-nez v0, :cond_ev_skip
 
     const/16 v1, 0x17
+
+    invoke-direct {p0, v1}, Lcom/google/android/projection/protocol/SensorSource;->nativeRegisterSensor(I)V
+
+    const/16 v1, 0x1a
+
+    invoke-direct {p0, v1}, Lcom/google/android/projection/protocol/SensorSource;->nativeRegisterSensor(I)V
+
+    const/4 v1, 0x6
 
     invoke-direct {p0, v1}, Lcom/google/android/projection/protocol/SensorSource;->nativeRegisterSensor(I)V
 
@@ -209,6 +220,17 @@ SENDRAW_METHOD = """\
     .registers 3
 
     invoke-direct {p0, p1}, Lcom/google/android/projection/protocol/SensorSource;->nativeReportDiagnosticsData([B)I
+
+    move-result v0
+
+    return v0
+.end method
+
+# EV patch: Sensor 6 (FuelData) send path via nativeReportFuelData
+.method public reportFuelData(ZIZIZZ)I
+    .registers 8
+
+    invoke-direct/range {p0 .. p6}, Lcom/google/android/projection/protocol/SensorSource;->nativeReportFuelData(ZIZIZZ)I
 
     move-result v0
 
@@ -254,7 +276,7 @@ SHUTDOWN_PRECOND_NEW = SHUTDOWN_PRECOND_OLD + "\n" + guarded_call(
 
 EDITS = [
     ("init() fuel/connector arrays", INIT_ARRAYS_OLD, INIT_ARRAYS_NEW),
-    ("init() register sensor 23 + start", REGISTER_OLD, REGISTER_NEW),
+    ("init() register sensors 23, 26, 6 + start", REGISTER_OLD, REGISTER_NEW),
     ("shutdown() stop sender", SHUTDOWN_OLD, SHUTDOWN_NEW),
     ("sendRawMessage", SENDRAW_ANCHOR, SENDRAW_METHOD),
     ("shutdown() stop precond", SHUTDOWN_PRECOND_OLD, SHUTDOWN_PRECOND_NEW),

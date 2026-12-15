@@ -371,6 +371,12 @@ final class EvCar {
         return navFresh() && b >= 0 ? b + sDteAdd : -1;
     }
 
+    /** VCU_DTE_BASE (km), the range the dash shows, from a fresh packet; -1 if unknown. */
+    static int dteShownKm() {
+        int b = sDteBase;
+        return navFresh() && b >= 0 ? b : -1;
+    }
+
     static String navSummary() {
         return "pack=" + (navFresh() ? String.valueOf(sPackTempC) : "?")
                 + "C, out raw " + sOutTempRaw + ", dte=" + sDteBase + "+" + sDteAdd + "km";
