@@ -1,0 +1,606 @@
+#!/usr/bin/env python3
+"""Host tests for GPM edits in src/hud/patch_hud_smali.py: each finds its one
+instruction sequence, changes only what it means to, and stops the run on any
+other shape. The base text is built from each edit's own anchor, so no app
+code is kept here.
+
+    python3 src/hud/gpm/test/patch_smali_test.py
+"""
+
+import importlib.util
+import re
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve().parent
+_spec = importlib.util.spec_from_file_location("patch_hud_smali", HERE.parents[1] / "patch_hud_smali.py")
+P = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(P)
+
+EDITS = dict(P.GPM_EDITS)
+MARKERS = P.APPS["gpm"][1]
+WORK = Path(tempfile.mkdtemp(prefix="patch_smali_test."))
+
+
+def check(cond, msg):
+    if not cond:
+        raise SystemExit("FAIL: " + msg)
+
+
+def one_edit(rel, needle):
+    found = [e for e in EDITS.get(rel, []) if e.old is not None and needle in e.old]
+    check(len(found) == 1, f"{rel}: one edit anchored on {needle!r} (found {len(found)})")
+    return found[0]
+
+
+def method(sig, body):
+    return f"{sig}\n    .registers 16\n\n{body}" + ("" if body.endswith(".end method\n") else "\n    return-void\n.end method\n")
+
+
+def apply(rel, text, edits=None):
+    """The class text after the edits for rel (or only those given), or None when the run stops."""
+    path = WORK / "Class.smali"
+    path.write_text(".class public LTest;\n.super Ljava/lang/Object;\n\n\n# virtual methods\n" + text)
+    try:
+        P.apply_edits(path, rel, EDITS[rel] if edits is None else edits, MARKERS)
+    except SystemExit:
+        return None
+    return path.read_text()[len(".class public LTest;\n.super Ljava/lang/Object;\n\n\n# virtual methods\n"):]
+
+
+def insns_before(lines, i, n):
+    """The n instructions before line i, nearest first (blank lines and comments skipped)."""
+    found = []
+    while len(found) < n:
+        i -= 1
+        s = lines[i].strip()
+        if s and not s.startswith("#"):
+            found.append(s)
+    return found
+
+
+def insn_after(lines, i):
+    i += 1
+    while lines[i].strip() == "" or lines[i].strip().startswith("#"):
+        i += 1
+    return lines[i].strip()
+
+
+def refused(rel, text, why, edits=None):
+    check(apply(rel, text, edits) is None, f"{rel}: refused when {why}")
+
+
+AA_LINK_SRC = HERE.parents[0] / "src/com/google/android/projection/sink/navigation/AaLink.java"
+
+
+def link_edit(rel, call):
+    found = [e for e in EDITS.get(rel, []) if "AaLink;->" + call in e.new]
+    check(len(found) == 1, f"{rel}: one edit calls AaLink.{call} (found {len(found)})")
+    return found[0]
+
+
+def inserted_only(before, after):
+    """The instructions after has that before lacks, when before's lines are all kept, in order."""
+    a, b = before.splitlines(), after.splitlines()
+    added, k = [], 0
+    for line in b:
+        if k < len(a) and line == a[k]:
+            k += 1
+        else:
+            added.append(line.strip())
+    check(k == len(a), "nothing of GPM's is changed or removed")
+    return [x for x in added if x and not x.startswith("#")]
+
+
+def check_pass_through(name, rel, call, load, use, reg, wide, lead="", tail=""):
+    """The edit puts GPM's value through AaLink.call and back, between load and use, and nothing else."""
+    e = link_edit(rel, call)
+    base = method(e.method, lead + e.old + tail)
+    only = [e]  # the file's other edits are tested on their own
+    out = apply(rel, base, only)
+    check(out is not None, f"{name}: the stock shape is found")
+    regs = f"{reg}, v{int(reg[1:]) + 1}" if wide else reg
+    check(inserted_only(base, out) == [
+        f"invoke-static {{{regs}}}, Lcom/google/android/projection/sink/navigation/AaLink;->{call}",
+        ("move-result-wide " if wide else "move-result ") + reg],
+        f"{name}: only the call and its move-result into {reg} are added")
+    lines = [l.strip() for l in out.splitlines() if l.strip() and not l.strip().startswith("#")]
+    k = lines.index(f"invoke-static {{{regs}}}, Lcom/google/android/projection/sink/navigation/AaLink;->{call}")
+    check(lines[k - 1] == load and lines[k + 2] == use,
+          f"{name}: right after {load!r}, right before {use!r}")
+    check(lead in out and tail in out, f"{name}: the rest of the method is left alone")
+    # AaLink gives GPM's value back unless the switch is 1 (AaLinkTest); its signature is the one called.
+    jname, jdesc = call.split("(", 1)
+    jtype = {"J": "long", "I": "int"}[jdesc[-1]]
+    check(re.search(rf"public static {jtype} {jname}\({jtype} gpm\)", AA_LINK_SRC.read_text()) is not None,
+          f"{name}: AaLink.{jname} takes and returns GPM's {jtype}")
+
+    refused(rel, out, f"{name}: already patched", only)
+    refused(rel, method(e.method, e.old.replace(load, load.replace(reg, "v9"))),
+            f"{name}: the value is loaded into another register", only)
+    refused(rel, method(e.method, e.old + "\n" + e.old), f"{name}: the anchor is there twice", only)
+    refused(rel, method(e.method.replace("(", "Other(", 1), e.old), f"{name}: the method is missing", only)
+    refused(rel, method(e.method, e.old) + method(e.method, e.old), f"{name}: the method is there twice", only)
+    return e
+
+
+GAL_RECEIVER = "com/google/android/projection/protocol/GalReceiver.smali"
+# A made-up second assignment of the field after the edit's anchor: left as it is
+OTHER_TIMEOUT = """
+    :cond_1d5
+    const-wide/16 v1, 0x1388
+
+    iput-wide v1, p0, Lcom/google/android/projection/protocol/GalReceiver;->mPingTimeoutMs:J
+"""
+
+
+def test_ping_timeout():
+    e = check_pass_through("ping timeout", GAL_RECEIVER, "pingTimeoutMs(J)J", "const-wide/16 v1, 0xbb8",
+                           "iput-wide v1, p0, Lcom/google/android/projection/protocol/GalReceiver;->mPingTimeoutMs:J",
+                           "v1", True, tail=OTHER_TIMEOUT)
+    check("const/4 v2, 0x2" in e.old and "if-ne v1, v2, :cond_1d5" in e.old,
+          "ping timeout: the branch taken when mGpmStartMode is 2 (wireless)")
+    check(OTHER_TIMEOUT not in e.old, "ping timeout: another assignment of the field is not part of the edit")
+    refused(GAL_RECEIVER, method(e.method, e.old.replace("const/4 v2, 0x2", "const/4 v2, 0x1")), "ping timeout: it is the wired branch", [e])
+    refused(GAL_RECEIVER, method(e.method, e.old.replace("mPingTimeoutMs", "mOtherMs")), "ping timeout: the value goes elsewhere", [e])
+    refused(GAL_RECEIVER, method(e.method, e.old.replace("0xbb8", "0x7d0")), "ping timeout: GPM's value differs", [e])
+    print("PASS: wireless ping timeout through AaLink (GPM's 3000 ms unless aa_link), other assignments untouched, other shapes refused.")
+
+
+CONNECTION_HANDLER = "com/google/android/projection/service/GalReceiverService$ConnectionHandler.smali"
+RECONNECT = "Lcom/google/android/projection/service/GalReceiverService;->access$6700(Lcom/google/android/projection/service/GalReceiverService;I)V"
+
+
+def test_reconnect_wait():
+    # The same constant feeding something else stays.
+    lead = """\
+    const/16 v4, 0xbb8
+
+    invoke-static {v0, v4}, Lcom/google/android/projection/service/GalReceiverService;->access$1800(Lcom/google/android/projection/service/GalReceiverService;I)V
+
+"""
+    e = check_pass_through("reconnect wait", CONNECTION_HANDLER, "retryMs(I)I", "const/16 v4, 0xbb8",
+                           "invoke-static {v0, v4}, " + RECONNECT, "v4", False, lead=lead)
+    check('"Connection Error - retry Wireless connection"' in e.old, "reconnect wait: after the wireless connection error")
+    refused(CONNECTION_HANDLER, method(e.method, e.old.replace("retry Wireless connection", "retry USB connection")),
+            "reconnect wait: it is not the wireless error", [e])
+    refused(CONNECTION_HANDLER, method(e.method, e.old.replace("access$6700", "access$6600")), "reconnect wait: the value goes elsewhere", [e])
+    refused(CONNECTION_HANDLER, method(e.method, e.old.replace("0xbb8", "0x7d0")), "reconnect wait: GPM's value differs", [e])
+
+    # The other caller (after an emergency call, no wait) and the method itself stay stock.
+    for rel, edits in P.GPM_EDITS:
+        check(rel != "com/google/android/projection/service/GalReceiverService$8.smali",
+              "no edit in GalReceiverService$8 (its reconnect has no wait)")
+        for x in edits:
+            check("sendWifiReconnectMessage" not in x.method, "sendWifiReconnectMessage itself is not edited")
+            check(x is e or RECONNECT not in (x.old or "") + x.new, "no other sendWifiReconnectMessage call is edited")
+    print("PASS: wireless reconnect wait through AaLink (GPM's 3000 ms unless aa_link), other callers unchanged.")
+
+
+VIDEO_SINK = "com/google/android/projection/protocol/VideoSink.smali"
+
+
+def test_unacked_frames():
+    e = check_pass_through("unacked frames", VIDEO_SINK, "maxUnackedFrames(I)I", "const/4 v0, 0x4",
+                           "invoke-virtual {p0, v0}, Lcom/google/android/projection/protocol/VideoSink;->nativeSetMaxUnackedFrames(I)V",
+                           "v0", False)
+    refused(VIDEO_SINK, method(e.method, e.old.replace("nativeSetMaxUnackedFrames", "nativeSetOther")),
+            "unacked frames: the value goes elsewhere", [e])
+    refused(VIDEO_SINK, method(e.method, e.old.replace("0x4", "0x3")), "unacked frames: GPM's value differs", [e])
+    # No other edit in VideoSink.init changes a value: the logger only reads v0 after the call.
+    for x in EDITS[VIDEO_SINK]:
+        if x is not e and x.method == e.method:
+            check(x.new.startswith(x.old) and "move-result" not in x.new, "unacked frames: the other edit only adds a log call")
+    print("PASS: unacknowledged video frames through AaLink (GPM's 4 unless aa_link), other shapes refused.")
+
+
+SESSION = "com/google/android/projection/service/GalConnectionSession.smali"
+MEDIA_LISTENER = "com/google/android/projection/service/GalConnectionSession$3.smali"
+RESUME = "Lcom/google/android/projection/sink/navigation/MediaResume;->"
+
+
+def hook(rel, call):
+    found = [e for e in EDITS.get(rel, []) if call in e.new]
+    check(len(found) == 1, f"{rel}: one edit calls {call} (found {len(found)})")
+    return found[0]
+
+
+def test_media_resume_hooks():
+    for call, sig in (("onSessionStart(Ljava/lang/Object;)V", ".method public final initializeGal()V"),
+                      ("onSessionEnd(Ljava/lang/Object;)V", ".method public final finalizeGal(Z)V")):
+        e = hook(SESSION, RESUME + call)
+        check(e.method == sig, f"{call}: in {sig}")
+        out = apply(SESSION, f"{sig}\n{e.old}\n    return-void\n.end method\n", [e])
+        check(out is not None, f"{call}: the stock shape is found")
+        lines = [l.strip() for l in out.splitlines() if l.strip()]
+        check(lines[1].startswith(".registers") and lines[2] == "invoke-static {p0}, " + RESUME + call,
+              f"{call}: first thing in the method, with the session")
+        refused(SESSION, f"{sig}\n    .registers 9\n\n    return-void\n.end method\n", f"{call}: the registers differ", [e])
+
+    e = hook(MEDIA_LISTENER, RESUME + "onMediaStatus(Ljava/lang/Object;I)V")
+    check(e.method == ".method public onMediaStatus(ILjava/lang/String;IZZZ)V", "onMediaStatus: in the listener")
+    base = method(e.method, "    :cond_73\n" + e.old + "\n    monitor-enter v7\n")
+    out = apply(MEDIA_LISTENER, base)
+    check(out is not None, "onMediaStatus: the stock shape is found")
+    lines = [l.strip() for l in out.splitlines() if l.strip()]
+    i = lines.index(":cond_73")
+    check(lines[i + 1:i + 4] == [
+        "iget-object v0, p0, Lcom/google/android/projection/service/GalConnectionSession$3;->this$0:"
+        "Lcom/google/android/projection/service/GalConnectionSession;",
+        "invoke-static {v0, p1}, " + RESUME + "onMediaStatus(Ljava/lang/Object;I)V",
+        e.old.strip()],
+          "onMediaStatus: the session and the state (p1), where GPM takes the status, before its lock")
+    refused(MEDIA_LISTENER, method(e.method, "    :cond_73\n    monitor-enter v7\n"), "onMediaStatus: the lock is not there")
+    check(GPM_PKG_RESUME in MARKERS, "MediaResume is one of our classes")
+    print("PASS: MediaResume hooks at session start, end and each media status.")
+
+
+GPM_PKG_RESUME = RESUME[:-2]
+
+KEY = "Lcom/google/android/projection/sink/navigation/ConnectivityKey;->"
+KEY_LISTENER = "com/google/android/projection/service/GalReceiverService$6.smali"
+SHORTCUT_RECEIVER = "com/google/android/projection/service/GalReceiverService$13.smali"
+ACTIVITY_LISTENER = "com/google/android/projection/service/GalReceiverService$3.smali"
+GRS = "Lcom/google/android/projection/service/GalReceiverService;"
+START_AA = ("invoke-static {v1, v0}, " + GRS + "->access$10100(" + GRS + "I)V")
+KEY_HOOKS = {
+    "onKey(Lcom/google/android/projection/sink/d/d;III)V":
+        (KEY_LISTENER, ".method public onAllKeyForService(IIIIIIIZ)V"),
+    "onShortcut(Landroid/content/Intent;)V":
+        (SHORTCUT_RECEIVER, ".method public onReceive(Landroid/content/Context;Landroid/content/Intent;)V"),
+    "onActivityStarting(Landroid/content/Intent;)V":
+        (ACTIVITY_LISTENER, ".method public onActivityStarting(Landroid/content/Intent;)V"),
+    "onActivityResume(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)V":
+        (ACTIVITY_LISTENER, ".method public onActivityResume(Ljava/lang/String;Ljava/lang/String;)V"),
+    "onSessionStart(Landroid/content/Context;Lcom/google/android/projection/sink/d/d;)V":
+        (SESSION, ".method public final initializeGal()V"),
+    "onSessionEnd()V":
+        (SESSION, ".method public final finalizeGal(Z)V"),
+}
+
+
+def insns(text):
+    return [l.strip() for l in text.splitlines() if l.strip() and not l.strip().startswith("#")]
+
+
+def test_connectivity_key_hooks():
+    calls = [(rel, e, c) for rel, edits in P.GPM_EDITS for e in edits
+             for c in re.findall(re.escape(KEY) + r"([\w$]+\([^)]*\)\S+)", e.new)]
+    check(sorted(c for _, _, c in calls) == sorted(KEY_HOOKS),
+          f"ConnectivityKey: each hook is called by exactly one edit (got {sorted(c for _, _, c in calls)})")
+    check(GPM_PKG_KEY in MARKERS, "ConnectivityKey is one of our classes, so its calls are checked")
+    for rel, e, call in calls:
+        want_rel, want_sig = KEY_HOOKS[call]
+        check((rel, e.method) == (want_rel, want_sig), f"{call}: in {want_rel} {want_sig}")
+        check(e.new.count(KEY) == 1, f"{call}: the edit adds one call")
+
+    # Key listener: first thing in the method, before any of its returns; GPM's utilities from the
+    # stock getter, then action (p1), keyCode (p4) and repeatCount (p7). Writes only v0, which the
+    # method sets before reading.
+    sig = KEY_HOOKS["onKey(Lcom/google/android/projection/sink/d/d;III)V"][1]
+    e = hook(KEY_LISTENER, KEY + "onKey(Lcom/google/android/projection/sink/d/d;III)V")
+    body = "    const/4 v2, 0x0\n\n    const/4 v1, 0x1\n\n    iget-object v0, p0, Lcom/google/android/projection/service/GalReceiverService$6;->this$0:" + GRS + "\n"
+    base = f"{sig}\n    .registers 14\n\n{body}\n    return-void\n.end method\n"
+    out = apply(KEY_LISTENER, base)
+    check(out is not None, "onKey: the stock shape is found")
+    lines = insns(out)
+    check(lines[2:6] == [
+        "iget-object v0, p0, Lcom/google/android/projection/service/GalReceiverService$6;->this$0:" + GRS,
+        "invoke-static {v0}, " + GRS + "->access$600(" + GRS + ")Lcom/google/android/projection/sink/d/d;",
+        "move-result-object v0",
+        "invoke-static {v0, p1, p4, p7}, " + KEY + "onKey(Lcom/google/android/projection/sink/d/d;III)V"],
+          f"onKey: first in the method, with the utilities, action, keyCode and repeatCount (got {lines[2:6]})")
+    check(lines[6] == "const/4 v2, 0x0" and out.count(KEY) == 1, "onKey: then the stock code, once")
+    check({written(i) for i in insns(e.new)} - {None} == {"v0"}, "onKey: writes only v0")
+    refused(KEY_LISTENER, out, "onKey: already patched")
+    refused(KEY_LISTENER, base.replace(".registers 14", ".registers 15"), "onKey: the registers differ")
+    refused(KEY_LISTENER, base + base, "onKey: the method is there twice")
+
+    # Shortcut receiver: just before GPM starts AA's screen, with the intent (p2); writes nothing.
+    sig = KEY_HOOKS["onShortcut(Landroid/content/Intent;)V"][1]
+    e = hook(SHORTCUT_RECEIVER, KEY + "onShortcut(Landroid/content/Intent;)V")
+    lead = ("    :cond_242\n    iget-object v1, p0, Lcom/google/android/projection/service/GalReceiverService$13;->this$0:"
+            + GRS + "\n\n")
+    tail = "\n    goto/16 :goto_a\n\n    :cond_249\n    invoke-virtual {v1}, Lcom/hkmc/mode/ModeManager;->isRearViewOn()Z\n"
+    base = method(sig, lead + e.old + tail)
+    out = apply(SHORTCUT_RECEIVER, base)
+    check(out is not None, "onShortcut: the stock shape is found")
+    lines = insns(out)
+    i = lines.index(START_AA)
+    check(lines[i - 1] == "invoke-static {p2}, " + KEY + "onShortcut(Landroid/content/Intent;)V"
+          and lines[i - 2].startswith("iget-object v1, p0,") and out.count(KEY) == 1,
+          "onShortcut: once, right before startMainActivity, after its this$0")
+    check({written(x) for x in insns(e.new)} == {None}, "onShortcut: writes no register")
+    check(":cond_249" in out and out.index(KEY) < out.index(":cond_249"),
+          "onShortcut: not on the already-in-front path")
+    refused(SHORTCUT_RECEIVER, out, "onShortcut: already patched")
+    refused(SHORTCUT_RECEIVER, method(sig, lead + tail), "onShortcut: startMainActivity is not there")
+    refused(SHORTCUT_RECEIVER, method(sig, lead + e.old + e.old + tail), "onShortcut: startMainActivity is there twice")
+    refused(SHORTCUT_RECEIVER, method(sig, lead + e.old.replace("{v1, v0}", "{v2, v0}") + tail),
+            "onShortcut: the call has other registers")
+
+    # Activity listener: first thing in onActivityStarting (the intent, p1) and in onActivityResume
+    # (this$0 as the context, the class name p1 and the package name p2; writes only v2, which the
+    # method sets before reading).
+    starting = KEY_HOOKS["onActivityStarting(Landroid/content/Intent;)V"][1]
+    resume = KEY_HOOKS["onActivityResume(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)V"][1]
+    s_body = ("    iget-object v0, p0, Lcom/google/android/projection/service/GalReceiverService$3;->this$0:" + GRS
+              + "\n\n    invoke-virtual {v0}, " + GRS + "->isGpmNotActivated()Z\n")
+    r_body = ("    const/4 v8, 0x6\n\n    const/4 v0, 0x0\n\n    iget-object v2, p0, "
+              "Lcom/google/android/projection/service/GalReceiverService$3;->this$0:" + GRS + "\n")
+    base = (f"{resume}\n    .registers 12\n\n{r_body}\n    return-void\n.end method\n\n"
+            f"{starting}\n    .registers 6\n\n{s_body}\n    return-void\n.end method\n")
+    out = apply(ACTIVITY_LISTENER, base)
+    check(out is not None, "activity listener: the stock shapes are found")
+    check(out.count(KEY) == 2, "activity listener: two calls in all")
+    r_out, s_out = out.split(starting)
+    lines = insns(s_out)
+    check(lines[1] == "invoke-static {p1}, " + KEY + "onActivityStarting(Landroid/content/Intent;)V"
+          and lines[2].startswith("iget-object v0, p0,"), "onActivityStarting: first, with the intent, before its checks")
+    lines = insns(r_out)
+    check(lines[2:4] == [
+        "iget-object v2, p0, Lcom/google/android/projection/service/GalReceiverService$3;->this$0:" + GRS,
+        "invoke-static {v2, p1, p2}, " + KEY
+        + "onActivityResume(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)V"]
+          and lines[4] == "const/4 v8, 0x6", "onActivityResume: first, with this$0, the class and package names")
+    e = hook(ACTIVITY_LISTENER, KEY + "onActivityResume(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)V")
+    check({written(i) for i in insns(e.new)} - {None} == {"v2"}, "onActivityResume: writes only v2")
+    refused(ACTIVITY_LISTENER, out, "activity listener: already patched")
+    refused(ACTIVITY_LISTENER, base.replace(".registers 6", ".registers 7"), "onActivityStarting: the registers differ")
+    refused(ACTIVITY_LISTENER, base.replace(".registers 12", ".registers 13"), "onActivityResume: the registers differ")
+    refused(ACTIVITY_LISTENER, base.replace(starting, starting.replace("Starting", "Started")),
+            "onActivityStarting is missing")
+
+    # Session start/end hooks in GalConnectionSession, alongside MediaResume's hooks.
+    init_sig = KEY_HOOKS["onSessionStart(Landroid/content/Context;Lcom/google/android/projection/sink/d/d;)V"][1]
+    fin_sig = KEY_HOOKS["onSessionEnd()V"][1]
+    gcs = "Lcom/google/android/projection/service/GalConnectionSession;"
+    init_anchor = f"    invoke-direct {{p0}}, {gcs}->initGal()V\n"
+    fin_anchor = f"    invoke-direct {{p0}}, {gcs}->setEnableKeyEvent()V\n"
+    sess_base = (
+        f"{init_sig}\n    .registers 4\n\n    invoke-static {{v0, v1}}, Lcom/google/android/projection/sink/c/k;->d(Ljava/lang/String;Ljava/lang/String;)V\n\n"
+        f"{init_anchor}\n    return-void\n.end method\n\n"
+        f"{fin_sig}\n    .registers 7\n\n    const/4 v1, 0x1\n\n    const/4 v2, 0x0\n\n"
+        f"{fin_anchor}\n    return-void\n.end method\n"
+    )
+    sess_out = apply(SESSION, sess_base)
+    check(sess_out is not None, "session hooks: stock shape is found with MediaResume and ConnectivityKey together")
+    check(sess_out.count(KEY) == 2 and sess_out.count(RESUME) == 2,
+          "session hooks: two ConnectivityKey calls and two MediaResume calls")
+    init_out, fin_out = sess_out.split(fin_sig)
+    i_lines = insns(init_out)
+    idx = i_lines.index(init_anchor.strip())
+    check(i_lines[idx - 3:idx] == [
+        f"iget-object v0, p0, {gcs}->mContext:Landroid/content/Context;",
+        f"iget-object v1, p0, {gcs}->mUtils:Lcom/google/android/projection/sink/d/d;",
+        "invoke-static {v0, v1}, " + KEY + "onSessionStart(Landroid/content/Context;Lcom/google/android/projection/sink/d/d;)V",
+    ], f"onSessionStart: right before initGal with mContext and mUtils (got {i_lines[idx - 3:idx]})")
+    e_start = hook(SESSION, KEY + "onSessionStart(Landroid/content/Context;Lcom/google/android/projection/sink/d/d;)V")
+    check({written(i) for i in insns(e_start.new)} - {None} == {"v0", "v1"}, "onSessionStart: writes only dead v0, v1")
+    f_lines = insns(fin_out)
+    f_idx = f_lines.index(fin_anchor.strip())
+    check(f_lines[f_idx - 1] == "invoke-static {}, " + KEY + "onSessionEnd()V",
+          f"onSessionEnd: right before setEnableKeyEvent (got {f_lines[f_idx - 1]})")
+    e_end = hook(SESSION, KEY + "onSessionEnd()V")
+    check({written(i) for i in insns(e_end.new)} == {None}, "onSessionEnd: writes no register")
+    refused(SESSION, sess_out, "session hooks: already patched")
+    refused(SESSION, sess_base.replace("->initGal()V", "->initOther()V"), "onSessionStart: initGal missing")
+    refused(SESSION, sess_base.replace("->setEnableKeyEvent()V", "->setOther()V"), "onSessionEnd: setEnableKeyEvent missing")
+    print("PASS: ConnectivityKey hooks, each once: key events, the shortcut before AA starts, activity starts and resumes, and session start/end.")
+
+
+GPM_PKG_KEY = KEY[:-2]
+
+
+def test_app_calls():
+    root = WORK / "tree"
+    ours, out = root / "ours", root / "out"
+    (ours / "com/example").mkdir(parents=True)
+    (out / "app").mkdir(parents=True)
+    (ours / "com/example/Ours.smali").write_text("""\
+.class public Lcom/example/Ours;
+.super Ljava/lang/Object;
+
+.method static press(Ljava/lang/Object;)V
+    .registers 4
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    check-cast p0, Lapp/Session;
+    invoke-virtual {p0, v0, v1, v2}, Lapp/Session;->send(III)V
+    invoke-virtual {v3}, Landroid/os/Handler;->post(Ljava/lang/Runnable;)Z
+    invoke-static {}, Lcom/example/Ours;->other()V
+    return-void
+.end method
+""")
+    session = out / "app/Session.smali"
+
+    def passes():
+        try:
+            P.check_app_calls(out, ours)
+        except SystemExit:
+            return False
+        return True
+
+    session.write_text(".class public final Lapp/Session;\n.super Ljava/lang/Object;\n\n"
+                       ".method public final send(III)V\n    .registers 4\n    return-void\n.end method\n")
+    check(passes(), "app calls: a method the app class has")
+    session.write_text(".class public final Lapp/Session;\n.super Ljava/lang/Object;\n\n"
+                       ".method public final send(II)V\n    .registers 3\n    return-void\n.end method\n")
+    check(not passes(), "app calls: refused when the app class lacks it")
+    session.write_text(".class public final Lapp/Session;\n.super Lapp/Base;\n")
+    (out / "app/Base.smali").write_text(".class public Lapp/Base;\n.super Ljava/lang/Object;\n\n"
+                                        ".method public declared-synchronized send(III)V\n    .registers 4\n"
+                                        "    return-void\n.end method\n")
+    check(passes(), "app calls: a method its superclass has")
+    (out / "app/Base.smali").write_text(".class public Lapp/Base;\n.super Landroid/os/Handler;\n")
+    check(passes(), "app calls: a framework superclass is taken as having it")
+    (out / "app/Base.smali").write_text(".class public Lapp/Base;\n.super Ljava/lang/Object;\n")
+    check(not passes(), "app calls: java.lang.Object has only its own methods")
+    shutil.rmtree(root)
+    print("PASS: calls from our classes into the app's own classes are checked against the base.")
+
+
+def test_reflected_names():
+    """What our classes look up by name at run time must be in the tree."""
+    root = Path(tempfile.mkdtemp(prefix="reflected.", dir=WORK))
+    b = root / "com/google/android/projection/sink/b"
+    proto = root / "com/google/android/projection/protocol"
+    b.mkdir(parents=True)
+    proto.mkdir(parents=True)
+
+    def write(night="setNightMode(I)V", send="v(I)V", field="SENSOR_TYPE_NIGHT_MODE:I"):
+        (b / "l.smali").write_text(".class public Lcom/google/android/projection/sink/b/l;\n"
+                                   ".super Lcom/google/android/projection/sink/b/k;\n\n"
+                                   f".method public final {night}\n    .registers 2\n    return-void\n.end method\n")
+        (b / "k.smali").write_text(".class public abstract Lcom/google/android/projection/sink/b/k;\n"
+                                   ".super Ljava/lang/Object;\n\n"
+                                   f".method protected final {send}\n    .registers 2\n    return-void\n.end method\n")
+        (proto / "SensorSource.smali").write_text(
+            ".class public Lcom/google/android/projection/protocol/SensorSource;\n.super Ljava/lang/Object;\n\n"
+            f".field public static {field}\n")
+
+    def passes():
+        try:
+            P.check_reflected(root, "gpm")
+        except SystemExit:
+            return False
+        return True
+
+    write()
+    check(passes(), "reflected names: all there")
+    write(night="setNightMode(Z)V")
+    check(not passes(), "reflected names: refused without setNightMode(int)")
+    write(send="w(I)V")
+    check(not passes(), "reflected names: refused without the superclass's send")
+    write(field="SENSOR_TYPE_NIGHT:I")
+    check(not passes(), "reflected names: refused without the sensor type field")
+    write()
+    P.check_reflected(root, "navi")
+    print("PASS: the names our classes look up at run time are checked against the base.")
+
+
+def written(insn):
+    """The register an instruction writes, for the kinds the edits use, else None."""
+    op, _, args = insn.partition(" ")
+    if op.startswith(("const", "iget", "aget", "move", "sget", "add-", "sub-", "mul-", "int-to-", "new-array",
+                      "new-instance", "array-length")):
+        return args.split(",")[0].strip()
+    return None
+
+
+def test_base_refs():
+    root = WORK / "refs"
+    (root / "app").mkdir(parents=True)
+    (root / "app/M.smali").write_text(".class public Lapp/M;\n.super Ljava/lang/Object;\n\n"
+                                      ".field private mTurnNumber:I\n\n"
+                                      ".method private go()V\n    .registers 1\n    return-void\n.end method\n")
+    sets = lambda text: [("x", [P.Edit("m", "a", text)])]
+    def passes(text):
+        try:
+            P.check_base_refs(root, sets(text), MARKERS)
+        except SystemExit:
+            return False
+        return True
+    check(passes("    iget v0, p0, Lapp/M;->mTurnNumber:I\n    invoke-direct {p0}, Lapp/M;->go()V\n"),
+          "base refs: a field and a method the app class has")
+    check(not passes("    iget v0, p0, Lapp/M;->mTurnNumbr:I\n"), "base refs: refused for a field the base lacks")
+    check(not passes("    iget-object v0, p0, Lapp/M;->mTurnNumber:Ljava/lang/String;\n"), "base refs: refused for a field of another type")
+    check(not passes("    invoke-direct {p0}, Lapp/M;->go(I)V\n"), "base refs: refused for a method the base lacks")
+    check(passes("    invoke-virtual {v0}, Landroid/os/Handler;->getLooper()Landroid/os/Looper;\n"),
+          "base refs: framework classes are not in the tree and are left alone")
+    shutil.rmtree(root)
+    print("PASS: the app methods and fields our edits name are checked against the base.")
+
+
+
+def test_removed_methods():
+    root = WORK / "removed"
+    base, out = root / "base", root / "out"
+    m = lambda *meths: (".class public Lapp/M;\n.super Ljava/lang/Object;\n\n"
+                        + "".join(f".method private {x}\n    .registers 1\n    return-void\n.end method\n\n" for x in meths))
+    caller = (".class public Lapp/C;\n.super Ljava/lang/Object;\n\n.method static c(Lapp/M;)V\n    .registers 1\n"
+              "    invoke-direct {p0}, Lapp/M;->go(I)V\n    return-void\n.end method\n")
+    def passes(before, after, others=""):
+        if root.exists():
+            shutil.rmtree(root)
+        for t, text in ((base, before), (out, after)):
+            (t / "app").mkdir(parents=True)
+            (t / "app/M.smali").write_text(text)
+            if others:
+                (t / "app/C.smali").write_text(others)
+        try:
+            P.check_removed_methods(base, out, [("app/M.smali", [])])
+        except SystemExit:
+            return False
+        return True
+    check(passes(m("go(I)V", "stay()V"), m("go(I)V", "stay()V"), caller), "removed methods: nothing taken out passes")
+    check(passes(m("go(I)V", "stay()V"), m("stay()V")), "removed methods: one taken out and called nowhere passes")
+    check(not passes(m("go(I)V"), m("go(II)V"), caller), "removed methods: a call left to a method given another signature is refused")
+    check(not passes(m("go(I)V", "stay()V"), m("stay()V"), caller), "removed methods: a call left to a method taken out is refused")
+    shutil.rmtree(root)
+    print("PASS: no call is left to an app method an edit took out.")
+
+
+def APPLY(rel, text, edits):
+    return apply(rel, text, edits)
+
+
+def check_case(cond, msg):
+    check(cond, msg)
+
+
+def anchor_cases():
+    """(rel, edit, base, expected, broken) for every edit: base is a method made of the edit's own
+    anchor and nothing else of the app's; expected is base with the anchor turned into the edit's
+    new text; broken is base with the anchor's last line made a nop. None for a whole-method edit
+    (sha256), checked against any other text."""
+    for rel, edits in EDITS.items():
+        for e in edits:
+            if e.sha256 is not None:
+                yield rel, e, None, None, None
+                continue
+            regs = "" if ".registers" in e.old else "    .registers 16\n\n"
+            base = f"{e.method}\n{regs}{e.old}.end method\n"
+            lines = e.old.rstrip("\n").split("\n")
+            k = max(i for i, l in enumerate(lines) if l.strip())
+            lines[k] = "    nop"
+            broken = f"{e.method}\n{regs}" + "\n".join(lines) + "\n.end method\n"
+            yield rel, e, base, base.replace(e.old, e.new, 1), broken
+
+
+def test_every_edit_on_its_anchor():
+    n = whole = 0
+    for rel, e, base, expected, broken in anchor_cases():
+        n += 1
+        if base is None:
+            whole += 1
+            other = f"{e.method}\n    .registers 16\n\n    nop\n\n    return-void\n.end method\n"
+            check_case(APPLY(rel, other, [e]) is None, f"{rel} {e.method}: a whole-method edit refuses another method")
+            continue
+        check_case(base.count(e.old) == 1, f"{rel} {e.method}: its anchor once in the method built from it")
+        check_case(APPLY(rel, base, [e]) == expected, f"{rel} {e.method}: the anchor becomes the edit's text, nothing else changes")
+        check_case(APPLY(rel, broken, [e]) is None, f"{rel} {e.method}: refused when the anchor's last line differs")
+    print(f"PASS: every edit ({n}, {whole} of them whole methods) applied alone to its own anchor, and refused without it.")
+
+
+def main():
+    try:
+        test_every_edit_on_its_anchor()
+        test_ping_timeout()
+        test_reconnect_wait()
+        test_unacked_frames()
+        test_media_resume_hooks()
+        test_connectivity_key_hooks()
+        test_app_calls()
+        test_reflected_names()
+        test_base_refs()
+        test_removed_methods()
+    finally:
+        shutil.rmtree(WORK)
+    print("PASS: patch_smali_test.")
+
+
+if __name__ == "__main__":
+    main()
