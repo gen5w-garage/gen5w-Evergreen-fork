@@ -19,6 +19,13 @@ for f in build.sh cars.sh universal.sh; do
     sed -e "s|/system/|$S/system/|g" -e "s|/data/nemesis/|$S/data/|g" "$ROOT/packages/wireless-carplay-aa/scripts/$f" > "$P/scripts/$f"
 done
 echo "lp_bin() { echo $T/lpatch-host; }" > "$P/scripts/lpatch.sh"
+# the head unit's toolbox mv, rm, cp, ln, chmod, mkdir and rmdir, first on the build's PATH. The
+# package's folder is a mount of its own here, apart from the build folder: stricter than a NEMESIS
+# install, where both are on /data, but the toolbox mv only renames, so a move between them would fail
+. "$ROOT/tools/toolbox-stubs.sh"
+make_toolbox "$T/tb" mv rm cp ln chmod mkdir rmdir
+export TOOLBOX_REFUSED="$T/refused"
+: > "$TOOLBOX_REFUSED"
 echo "NOPE.USA. nope Some other car" > "$P/patches/cars"
 
 # two apps and a library; "new" is the car under test, "ref" the car the patches were made from
@@ -62,7 +69,10 @@ CARS_DIR=patches
 car_line || echo "no car"
 R
 # shellcheck disable=SC2097,SC2098 # T is set already; the prefix passes it to run.sh
-run_build() { rm -rf "$T/build" "$T/log" "$P/patches/auto"; (cd "$P" && T=$T PRODUCT=$1 LOG=$T/lpatch.log "$SH" run.sh); }
+run_build() {
+    rm -rf "$T/build" "$T/log" "$P/patches/auto"
+    (cd "$P" && T=$T PRODUCT=$1 LOG=$T/lpatch.log PATH="$T/tb:$PATH" TOOLBOX_MOUNTS="$(pwd -P)" "$SH" run.sh)
+}
 
 out=$(run_build XQ9.USA.0000.V015.012.260507)
 check "matching code: universal build succeeds" "rc=0" "$(echo "$out" | head -1)"
@@ -94,4 +104,5 @@ cp "$S/system/lib/libtest.so" "$T/lib.keep"; echo x >> "$S/system/lib/libtest.so
 check "another stock library: no universal build" "rc=1" "$(run_build XQ9.USA.0000.V015.012.260507 | head -1)"
 cp "$T/lib.keep" "$S/system/lib/libtest.so"
 check "and back: builds again" "rc=0" "$(run_build XQ9.USA.0000.V015.012.260507 | head -1)"
+check "no call the head unit's toolbox refuses" "" "$(cat "$TOOLBOX_REFUSED")"
 [ $fail = 0 ]

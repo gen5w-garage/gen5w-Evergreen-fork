@@ -50,12 +50,13 @@
 # The head unit's toolbox: the hooks' PATH holds only the sandbox's folders, none of the host's.
 # mv, rm, cp, ln, chmod, mkdir and rmdir are stand-ins that take exactly the options the unit's
 # toolbox takes and fail as it does otherwise (tools/toolbox-stubs.sh: mv takes no options, so
-# "mv -f" fails); head, tail, wc, printf, sed, awk and the other programs the unit lacks say "not
-# found" (127). The rest of what the hooks call on the unit (cat, cmp, date, dd, grep, ls, sleep,
-# touch, ...) runs the host's program, and md5 takes files only. Every call the unit's toolbox
-# would refuse, and every program it lacks, is written to toolbox-refused.log in the sandbox,
-# even where a hook throws the error away, and fails the run. printf is a program in mksh but a
-# builtin in bash and dash: only MOCK_SH=mksh catches it.
+# "mv -f" fails, and only renames, so a move between the unit's mounts fails); head, tail, wc,
+# printf, sed, awk and the other programs the unit lacks say "not found" (127). The rest of what
+# the hooks call on the unit (cat, cmp, date, dd, grep, ls, sleep, touch, ...) runs the host's
+# program, and md5 takes files only. Every call the unit's toolbox would refuse, and every
+# program it lacks, is written to toolbox-refused.log in the sandbox, even where a hook throws
+# the error away, and fails the run. printf is a program in mksh but a builtin in bash and dash:
+# only MOCK_SH=mksh catches it.
 #
 # Needs: qemu-arm-static (runs the ARM lpatch), unzip, md5sum.
 set -e
@@ -187,8 +188,15 @@ else
     # NEMESIS's hook PATH, in the sandbox
     TBP=$TB: HOOK_PATH=$R/data/nemesis/bin:$X/stub:$TB:$R/sbin:$R/vendor/bin:$R/system/sbin:$R/system/bin:$R/system/xbin
 fi
+# the unit's mounts, for the toolbox mv (rename only): /data, /system, the install drive, and
+# the package's own folder, where NEMESIS runs the hooks. The package folder as a mount of its own
+# is the mock's strictness, beyond a unit, where the hooks run under /data
+MOUNTS=""
+for _m in "$R/data" "$R/system" "$R/storage/usb0" "$X/pkg"; do
+    [ -d "$_m" ] && MOUNTS="$MOUNTS $(cd "$_m" && pwd -P)"
+done
 # hook <script>: one of the package's hooks, in the current folder
-hook() { env PATH="$HOOK_PATH" TOOLBOX_REFUSED="$REFUSED" "$SH" "$1"; }
+hook() { env PATH="$HOOK_PATH" TOOLBOX_REFUSED="$REFUSED" TOOLBOX_MOUNTS="$MOUNTS" "$SH" "$1"; }
 
 # unpack the package and point its scripts at the sandbox instead of the real paths
 (cd "$X" && unzip -q "$ZIP" packages/wireless.carplay.aa.zip && unzip -q packages/wireless.carplay.aa.zip -d pkg)

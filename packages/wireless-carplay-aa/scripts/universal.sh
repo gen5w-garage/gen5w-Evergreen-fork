@@ -103,8 +103,11 @@ universal_build() {
         fi
     done
     mkdir -p "$AUTO" || return 1
-    mv "$BUILD_DIR/auto.stock" "$AUTO/stock" || return 1
-    mv "$BUILD_DIR/auto.manifest" "$AUTO/manifest" || return 1
+    # cp, not mv: the toolbox mv only renames, so it would fail if these were ever on separate
+    # mounts (during a NEMESIS install both are on /data, where a rename works too)
+    cp "$BUILD_DIR/auto.stock" "$AUTO/stock" || return 1
+    cp "$BUILD_DIR/auto.manifest" "$AUTO/manifest" || return 1
+    rm -f "$BUILD_DIR/auto.stock" "$BUILD_DIR/auto.manifest"
     echo "$_prod" > "$AUTO/product" || return 1
     log "universal build: every projection app matches code we have patches for"
     return 0

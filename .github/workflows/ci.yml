@@ -71,7 +71,7 @@ jobs:
           out lpatch  '^(tools/lpatch/|recipes/|tools/mkdelta\.py|tools/mkrecipe\.py)'
           out ev6aac  '^(src/ev6aac/|packages/wireless-carplay-aa/comp/4_audio/files/libev6aac\.so|ev/carplay/native/|ev/carplay/build\.sh|packages/wireless-carplay-aa/comp/2_tbt/files/)'
           out kits    '^(kits/|docs/downloads/|recipes/|tools/build-kit\.sh|tools/check-downloads\.sh|tools/test-recovery-stick\.sh|tools/lpatch/lpatch$)'
-          out package '^(packages/|patches/|recipes/|tools/build-package\.sh|tools/lpatch/lpatch$|tools/lpatch/lpatch\.c|tools/compat-built\.py|docs/data/compat\.json|tools/test-universal\.sh|tools/test-cars\.sh|tools/test-aa-bt-key\.sh|tools/test-install-undo\.sh|tools/mkuniversal\.py)'
+          out package '^(packages/|patches/|recipes/|tools/build-package\.sh|tools/lpatch/lpatch$|tools/lpatch/lpatch\.c|tools/compat-built\.py|docs/data/compat\.json|tools/test-universal\.sh|tools/test-cars\.sh|tools/test-carplay-core\.sh|tools/test-aa-bt-key\.sh|tools/test-install-undo\.sh|tools/mkuniversal\.py)'
           out ev      '^(ev/|packages/wireless-carplay-aa/(scripts/build\.sh|svc/)|tools/test-ev-select\.sh|tools/test-evlog-offload\.sh|tools/test-wifi-client-warn\.sh|tools/test-hotspot-firewall\.sh|tools/ev-check\.py|tools/test-ev-check\.sh|ev/car-reference)'
 
   build-lpatch:
@@ -203,6 +203,11 @@ jobs:
           sh tools/test-universal.sh mksh
           sh tools/test-cars.sh
           sh tools/test-cars.sh mksh
+
+      - name: CarPlay core library patched, recorded and restored (made-up libraries, sh and mksh)
+        run: |
+          sh tools/test-carplay-core.sh
+          sh tools/test-carplay-core.sh mksh
 
       - name: Uninstall resets the Android Auto app's saved Bluetooth address
         run: |
