@@ -6,15 +6,17 @@ usage: patch_hud_smali.py gpm|navi <base tree> <classes smali> <out tree>
                                                     run on the EV tree, built from ours)
 
   gpm   HKMC_GPM (Android Auto): AR HUD turn format, roundabout icons, no
-        spinner (type 65) fallback, ahead icons with angle,
-        smooth distance, the connection timing behind
+        spinner (type 65) fallback, ahead icons with angle, car lane layout
+        at matching junctions, smooth distance, the connection timing behind
         persist.eg.aa_link (AaLink: for wireless sessions an 8 s ping
         timeout and a 1 s wait before a reconnect after a connection
         error, up to 6 unacknowledged video frames), music back after a
         dropped session (MediaResume), and the custom key's connectivity
         pop-over closed when GPM brought AA forward for that press
         (ConnectivityKey).
-  navi  HKMC_Navi_ExSL (car navigation)
+  navi  HKMC_Navi_ExSL (car navigation): the lane frame (0x17ef) and
+        remaining distance it still mutes under phone guidance handed to
+        LaneLogger, which passes the car's lane layout on to GPM.
 
 <base tree> is `baksmali d --api 18` of the turn-by-turn dex the patch set
 held before this work (src/hud/build.sh makes it; see notes/hud-build.md).
@@ -390,7 +392,8 @@ GPM_EDITS = [
     invoke-static/range {v1 .. v9}, Lcom/google/android/projection/sink/navigation/LaneLogger;->logClusterTbtSubInfo2C(IIIIIIIII)V
 
 """),
-        # End of guidance: reset lane dedupe, roundabout memory and smoothing.
+        # End of guidance: reset lane dedupe, roundabout memory and smoothing,
+        # and clear the lane distance box.
         ins_after(".method private releaseGuidance()V",
 """\
     .registers 12
@@ -408,6 +411,8 @@ GPM_EDITS = [
     if-eqz v0, :cond_2c
 """,
 """\
+
+    invoke-static {v0}, Lcom/google/android/projection/sink/navigation/LaneLogger;->clearRemainDis(Lcom/hkmc/cluster/NavigationCluster;)V
 
     invoke-static {v0}, Lcom/google/android/projection/sink/navigation/TurnFormat;->clearTrap(Lcom/hkmc/cluster/NavigationCluster;)V
 """),
@@ -536,6 +541,60 @@ GPM_EDITS = [
 
     invoke-direct {p0, v3, v4, v5, v7}, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->aheadType(IIII)I
 
+"""),
+        # Lanes, behind the lane box switch (LaneLogger.isLaneBoxEnabled: aa_lanes
+        # or car_lanes). On, GPM's frame goes to LaneLogger.sendLanes with the
+        # cluster handler, GPM's distance and unit, in place of updateLaneInfo, and
+        # the lane-string check is skipped: on that handler, in order with the
+        # car's lane updates, LaneLogger builds the frame (taking the car
+        # navigation's lane layout at a matching junction), drops repeats, sends
+        # it, and the lane distance box follows. Off, the base's own
+        # check and updateLaneInfo run, unchanged.
+        ins_before(".method private sendLanes(Ljava/lang/String;)V",
+"""\
+    iget-object v0, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mLaneKey:Ljava/lang/String;
+
+    if-eqz v0, :cond_f
+""",
+"""\
+    invoke-static {}, Lcom/google/android/projection/sink/navigation/LaneLogger;->isLaneBoxEnabled()Z
+
+    move-result v0
+
+    if-nez v0, :cond_f
+
+"""),
+        replace(".method private sendLanes(Ljava/lang/String;)V",
+"""\
+    invoke-virtual {v0, v2}, Lcom/hkmc/cluster/NavigationCluster;->updateLaneInfo([B)V
+""",
+"""\
+    invoke-static {}, Lcom/google/android/projection/sink/navigation/LaneLogger;->isLaneBoxEnabled()Z
+
+    move-result v3
+
+    if-eqz v3, :cond_lanes_base
+
+    iget-object v3, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mClusterHandler:Lcom/google/android/projection/sink/navigation/a;
+
+    move-object v4, v0
+
+    move-object v5, p1
+
+    move-object v6, v2
+
+    iget v7, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mChangedDistance:F
+
+    iget v8, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mUnit:I
+
+    invoke-static/range {v3 .. v8}, Lcom/google/android/projection/sink/navigation/LaneLogger;->sendLanes(Landroid/os/Handler;Lcom/hkmc/cluster/NavigationCluster;Ljava/lang/String;[BFI)V
+
+    goto :goto_lanes_sent
+
+    :cond_lanes_base
+    invoke-virtual {v0, v2}, Lcom/hkmc/cluster/NavigationCluster;->updateLaneInfo([B)V
+
+    :goto_lanes_sent
 """),
         # The destination: the arrival message (6) and a DESTINATION turn both
         # go to setDestinationDisplayType (the flag on its side of the road,
@@ -771,6 +830,20 @@ GPM_EDITS = [
 
     if-nez v0, :cond_ea
 """),
+        ins_after(".method private updateTBTInfo()V",
+"""\
+    invoke-direct {p0}, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->sendHudDist()V
+""",
+"""\
+
+    iget-object v0, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mClusterService:Lcom/hkmc/cluster/NavigationCluster;
+
+    iget v1, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mChangedDistance:F
+
+    iget v2, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mUnit:I
+
+    invoke-static {v0, v1, v2}, Lcom/google/android/projection/sink/navigation/LaneLogger;->onDistanceChanged(Lcom/hkmc/cluster/NavigationCluster;FI)V
+"""),
         # Teardown (also stop below): stop the car lanes receiver and clear any
         # bar and maneuver state left for the cluster.
         ins_after(".method public destroy()V",
@@ -813,7 +886,8 @@ GPM_EDITS = [
     move-result-object p1
 
 """),
-        # Distance: handed to TurnFormat (smoothing).
+        # Distance: handed to TurnFormat (smoothing); lane box updated
+        # on mClusterHandler inside updateTBTInfo.
         ins_after(".method public onNextTurnDistance(III)V",
 """\
     .registers 6
@@ -945,8 +1019,10 @@ GPM_EDITS = [
 
 NAVI_EDITS = [
     ("com/mnsoft/navi/d/a.smali", [
-        # sendClusterData's trap frames (speed limit) go to GPM, which sends
-        # them back with its distance bar.
+        # Under phone guidance the base mutes
+        # the lane frame (0x17ef); it stays muted but goes to LaneLogger first,
+        # which passes the car's lane layout to GPM; its trap frames (speed
+        # limit) go to GPM too, which sends them back with its distance bar.
         ins_after(".method public static sendClusterData(I[I[D[Ljava/lang/String;[B)V",
 """\
     .registers 18
@@ -954,6 +1030,59 @@ NAVI_EDITS = [
 """\
 
     invoke-static/range {p0 .. p1}, Lcom/mnsoft/navi/d/LaneLogger;->noteClusterData(I[I)V
+"""),
+        replace(".method public static sendClusterData(I[I[D[Ljava/lang/String;[B)V",
+"""\
+    const/16 v0, 0x17ef
+
+    if-ne p0, v0, :cond_b
+
+    return-void
+
+    :cond_b
+""",
+"""\
+    const/16 v0, 0x17ef
+
+    if-ne p0, v0, :cond_b
+
+    invoke-static/range {p4 .. p4}, Lcom/mnsoft/navi/d/LaneLogger;->sendCarLanesFrame([B)V
+
+    return-void
+
+    :cond_b
+"""),
+    ]),
+    ("com/mnsoft/navi/message/a.smali", [
+        # Under phone guidance the remaining distance stays muted but goes to
+        # LaneLogger.
+        replace(".method public static b(I[I[D[Ljava/lang/String;)V",
+"""\
+    :pswitch_71
+    invoke-static {}, Lcom/mnsoft/navi/util/NaviConfig;->projectionRoute()Z
+
+    move-result v0
+
+    if-nez v0, :cond_3
+""",
+"""\
+    :pswitch_71
+    invoke-static {}, Lcom/mnsoft/navi/util/NaviConfig;->projectionRoute()Z
+
+    move-result v0
+
+    if-nez v0, :cond_dist_drop
+"""),
+        ins_after(".method public static b(I[I[D[Ljava/lang/String;)V",
+"""\
+    invoke-virtual {v0, v1, v2, v3, v4}, Lcom/hkmc/cluster/NavigationCluster;->updateRemainDis(IIII)V
+""",
+"""\
+
+    goto/16 :goto_3
+
+    :cond_dist_drop
+    invoke-static {p1}, Lcom/mnsoft/navi/d/LaneLogger;->sendCarLanesDist([I)V
 """),
     ]),
     # The engine's tunnel state (to GPM, for day and night).
