@@ -607,9 +607,15 @@ restore_core() {
     fi
     _p=$(cat "$BACKUP_DIR/libCarPlayCore.path" 2>/dev/null)
     [ -n "$_p" ] || _p=$(core_path) || return 1
-    # what this package applied (an install from before the screen fix: the Wi-Fi recipe)
+    # what this package applied; an install that kept no record: every recipe that reads
+    # as applied on the live library (none: it isn't ours)
     _rs=$(cat "$BACKUP_DIR/libCarPlayCore.applied" 2>/dev/null)
-    [ -n "$_rs" ] || _rs=$CORE_RECIPE
+    if [ -z "$_rs" ]; then
+        for _r in $CORE_RECIPE $CORE_EXTRA; do
+            [ "$(lp_state "$_r" "$_p")" = APPLIED ] && _rs="$_rs $_r"
+        done
+        [ -n "$_rs" ] || _rs=$CORE_RECIPE
+    fi
     for _r in $_rs; do
         if [ "$(lp_state "$_r" "$_p")" != APPLIED ]; then
             log "WARN: live libCarPlayCore.so is not this package's patch ($_r) - leaving it alone"

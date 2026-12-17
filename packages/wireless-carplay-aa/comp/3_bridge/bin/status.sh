@@ -25,7 +25,10 @@ if [ -f "$CP_XML" ]; then
 else
     echo "carplay_wireless.xml=absent (install wireless.projection)"
 fi
-echo "libCarPlayCore=$(core_state) $(core_path 2>/dev/null)"
+# the screen-timeout recipe that fits, and its state (none: the library is left as it is)
+_x=$(core_extra)
+case "$_x" in none) ;; *) _x="${_x%% *}:${_x##* }" ;; esac
+echo "libCarPlayCore=$(core_state) screen=$_x $(core_path 2>/dev/null)"
 for _prop in $PROPS; do
     echo "${_prop}=$(getprop "$_prop" 2>/dev/null)"
 done

@@ -44,18 +44,39 @@
 #   MOCK_PP_SETTINGS=1      while installed, the head unit's Phone Projection pages rewrite
 #                           its projection settings (wired CarPlay off): the uninstall must put
 #                           the stock values back, or leave them for the new version on an update
+#   MOCK_FROM=<older zip>   that package is installed first and this one comes as its update
+#                           (NEMESIS stages this one and runs the installed one's
+#                           preuninstall), then everything above runs on this one as usual
+#   MOCK_PROPS="k=v ..."    persistent properties set before this package's install (with
+#                           MOCK_FROM: after the older one's, before the update)
+#   MOCK_FROM_PROPS="k=v .." the same, before the older package's install
+#   MOCK_IAP2=1             a stand-in libiap2session.so in /system/lib, with the packages'
+#                           EV session delta and its md5s rewritten for it, so the CarPlay EV
+#                           routing install and restore run (needs MOCK_PYTHON, default
+#                           python3, with bsdiff4: tools/requirements.txt); MOCK_IAP2=other:
+#                           the same, but the library on the unit isn't the one the delta needs
+#   MOCK_AA_EV_MISFIT=1     each EV GPM delta (a set's own, and the universal ones) is swapped
+#                           for another's (made from a different stock GPM), so Android
+#                           Auto's EV build can't apply
+#   MOCK_EXPECT_CARPLAY_EV=1|0  after the install, CarPlay EV routing must be in (the EV
+#                           session library and our two libraries) or out (the library as it
+#                           was before the install, and neither of ours)
+#   MOCK_EXPECT_AA_EV=1|0   after the install, GPM and the AA library must be the EV builds
+#                           (the +ev lines' md5s) or the plain ones
+#   MOCK_EXPECT_LOG="a;b"   each of these texts must be in the install's hook output
 #   MOCK_TOOLBOX=host       the hooks get the host's programs as well, as before the toolbox
 #                           stand-ins below (to compare a run with them and without)
 #
 # The head unit's toolbox: the hooks' PATH holds only the sandbox's folders, none of the host's.
 # mv, rm, cp, ln, chmod, mkdir and rmdir are stand-ins that take exactly the options the unit's
 # toolbox takes and fail as it does otherwise (tools/toolbox-stubs.sh: mv takes no options, so
-# "mv -f" fails); head, tail, wc, printf, sed, awk and the other programs the unit lacks say "not
-# found" (127). The rest of what the hooks call on the unit (cat, cmp, date, dd, grep, ls, sleep,
-# touch, ...) runs the host's program, and md5 takes files only. Every call the unit's toolbox
-# would refuse, and every program it lacks, is written to toolbox-refused.log in the sandbox,
-# even where a hook throws the error away, and fails the run. printf is a program in mksh but a
-# builtin in bash and dash: only MOCK_SH=mksh catches it.
+# "mv -f" fails, and only renames, so a move between the unit's mounts fails); head, tail, wc,
+# printf, sed, awk and the other programs the unit lacks say "not found" (127). The rest of what
+# the hooks call on the unit (cat, cmp, date, dd, grep, ls, sleep, touch, ...) runs the host's
+# program, and md5 takes files only. Every call the unit's toolbox would refuse, and every
+# program it lacks, is written to toolbox-refused.log in the sandbox (from-toolbox-refused.log
+# for the older version with MOCK_FROM), even where a hook throws the error away, and fails the
+# run. printf is a program in mksh but a builtin in bash and dash: only MOCK_SH=mksh catches it.
 #
 # Needs: qemu-arm-static (runs the ARM lpatch), unzip, md5sum.
 set -e
@@ -79,6 +100,27 @@ else
     mkdir "$R/sys/class/net/wlan0"; printf '#!/bin/sh\nexit 0\n' > "$X/stub/dmesg"
 fi
 cp -r "$SRC" "$R/system"; mkdir -p "$R/system/bin" "$R/system/xbin" "$R/system/onebin/$TD"
+IAP2_STOCK=fc7cb675b46a44bd893a1edc054c5e71 IAP2_EV=b32703e6d702009da1cca02f4088ad58
+if [ -n "$MOCK_IAP2" ]; then
+    # a made-up stock library and EV build (no bytes of the real ones), and the delta between them
+    mkdir -p "$X/iap2" "$R/system/lib"
+    "${MOCK_PYTHON:-python3}" -c '
+import random, sys
+r = random.Random(7)
+stock = bytearray(r.randbytes(65536))
+ev = bytearray(stock)
+ev[0x1a04:0x1a08] = b"\x00\xf0\x00\xb8"
+ev += r.randbytes(4096)
+open(sys.argv[1], "wb").write(stock)
+open(sys.argv[2], "wb").write(ev)
+open(sys.argv[3], "wb").write(r.randbytes(65536))
+' "$X/iap2/stock.so" "$X/iap2/ev.so" "$X/iap2/other.so"
+    "${MOCK_PYTHON:-python3}" "$(dirname "$0")/../mkdelta.py" "$X/iap2/stock.so" "$X/iap2/ev.so" "$X/iap2/ev.lpd" > /dev/null \
+        || { echo "MOCK_IAP2: tools/mkdelta.py failed (MOCK_PYTHON with bsdiff4?)" >&2; exit 2; }
+    if [ "$MOCK_IAP2" = other ]; then cp "$X/iap2/other.so" "$R/system/lib/libiap2session.so"; else cp "$X/iap2/stock.so" "$R/system/lib/libiap2session.so"; fi
+    _o_ev=$IAP2_EV
+    IAP2_STOCK=$(md5sum < "$X/iap2/stock.so" | cut -c1-32) IAP2_EV=$(md5sum < "$X/iap2/ev.so" | cut -c1-32)
+fi
 rm -f "$R/system/bin/sh"; ln -s "$SH" "$R/system/bin/sh"
 
 # head unit commands, stubbed: dexopt copies the apk to the odex; nemesis logs its calls
@@ -171,8 +213,8 @@ done
 chmod 755 "$X"/stub/* "$R/system/bin/dexopt" "$R/system/xbin/nemesis"
 
 # the head unit's toolbox (see above): its stand-ins, the programs it lacks, the host's for the rest
-TB=$X/toolbox
-REFUSED=$X/toolbox-refused.log
+TB=$X/toolbox REFUSED_N=toolbox-refused.log
+REFUSED=$X/$REFUSED_N
 if [ "$MOCK_TOOLBOX" = host ]; then
     TBP="" HOOK_PATH=$PATH
 else
@@ -187,22 +229,56 @@ else
     # NEMESIS's hook PATH, in the sandbox
     TBP=$TB: HOOK_PATH=$R/data/nemesis/bin:$X/stub:$TB:$R/sbin:$R/vendor/bin:$R/system/sbin:$R/system/bin:$R/system/xbin
 fi
-# hook <script>: one of the package's hooks, in the current folder
-hook() { env PATH="$HOOK_PATH" TOOLBOX_REFUSED="$REFUSED" "$SH" "$1"; }
-
-# unpack the package and point its scripts at the sandbox instead of the real paths
-(cd "$X" && unzip -q "$ZIP" packages/wireless.carplay.aa.zip && unzip -q packages/wireless.carplay.aa.zip -d pkg)
-find "$X/pkg" -name '*.sh' | while read -r f; do
-    sed -i -e "1s|^#!.*|#!/bin/sh|" -e "s|/system/|$R/system/|g" -e "s|/data/|$R/data/|g" \
-        -e "s|/storage/|$R/storage/|g" -e "s|/sys/class/|$R/sys/class/|g" -e "s|/mnt/media_rw/|$R/mnt/media_rw/|g" \
-        -e "s|^export PATH=|export PATH=$X/stub:$TBP|" \
-        -e "s|^export PATH=$X/stub:$TBP$R/data/nemesis/bin:|export PATH=$R/data/nemesis/bin:$X/stub:$TBP|" "$f"
-    if [ "$MOCK_TOOLBOX" = host ]; then
-        sed -i -e "s|^\(export PATH=.*\)$|\1:/usr/bin:/bin|" "$f"
-    else
-        sed -i -e "/^export PATH=/s|:/sbin:|:$R/sbin:|" -e "/^export PATH=/s|:/vendor/bin:|:$R/vendor/bin:|" "$f"
-    fi
+# the unit's mounts, for the toolbox mv (rename only): /data, /system, the install drive, and
+# the package's own folder, where NEMESIS runs the hooks (the older package's too, with MOCK_FROM).
+# The package folder as a mount of its own is the mock's strictness, beyond a unit, where the
+# hooks run under /data
+[ -z "$MOCK_FROM" ] || mkdir -p "$X/from/pkg"
+MOUNTS=""
+for _m in "$R/data" "$R/system" "$R/storage/usb0" "$X/pkg" "$X/from/pkg"; do
+    [ -d "$_m" ] && MOUNTS="$MOUNTS $(cd "$_m" && pwd -P)"
 done
+# hook <script> [refused log]: one of the package's hooks, in the current folder
+hook() { env PATH="$HOOK_PATH" TOOLBOX_REFUSED="${2:-$REFUSED}" TOOLBOX_MOUNTS="$MOUNTS" "$SH" "$1"; }
+
+# unpack <zip> <dir>: the package into <dir>/pkg, its scripts pointed at the sandbox
+# instead of the real paths
+unpack() {
+    (cd "$2" && unzip -q "$1" packages/wireless.carplay.aa.zip && unzip -q packages/wireless.carplay.aa.zip -d pkg)
+    find "$2/pkg" -name '*.sh' | while read -r f; do
+        sed -i -e "1s|^#!.*|#!/bin/sh|" -e "s|/system/|$R/system/|g" -e "s|/data/|$R/data/|g" \
+            -e "s|/storage/|$R/storage/|g" -e "s|/sys/class/|$R/sys/class/|g" -e "s|/mnt/media_rw/|$R/mnt/media_rw/|g" \
+            -e "s|^export PATH=|export PATH=$X/stub:$TBP|" \
+            -e "s|^export PATH=$X/stub:$TBP$R/data/nemesis/bin:|export PATH=$R/data/nemesis/bin:$X/stub:$TBP|" "$f"
+        if [ "$MOCK_TOOLBOX" = host ]; then
+            sed -i -e "s|^\(export PATH=.*\)$|\1:/usr/bin:/bin|" "$f"
+        else
+            sed -i -e "/^export PATH=/s|:/sbin:|:$R/sbin:|" -e "/^export PATH=/s|:/vendor/bin:|:$R/vendor/bin:|" "$f"
+        fi
+    done
+    if [ -n "$MOCK_IAP2" ]; then
+        cp "$X/iap2/ev.lpd" "$2/pkg/patches/common/libiap2session.ev.lpd" 2>/dev/null || return 0
+        sed -i "s/$_o_ev/$IAP2_EV/" "$2"/pkg/patches/*/manifest
+        sed -i -e "s/^IAP2LIB_STOCK=.*/IAP2LIB_STOCK=$IAP2_STOCK/" -e "s/^IAP2LIB_EV=.*/IAP2LIB_EV=$IAP2_EV/" \
+            "$2/pkg/comp/2_tbt/scripts/common.sh"
+    fi
+}
+unpack "$ZIP" "$X"
+if [ "$MOCK_AA_EV_MISFIT" = 1 ]; then
+    # each EV GPM delta takes the next one's bytes (the last takes the first's)
+    _first=""; _prev=""
+    for _f in "$X"/pkg/patches/*/HKMC_GPM.ev*.lpd; do
+        [ -f "$_f" ] || continue
+        [ -n "$_first" ] || { _first=$_f; cp "$_f" "$X/gpm-ev-first.lpd"; }
+        [ -z "$_prev" ] || cp "$_f" "$_prev"
+        _prev=$_f
+    done
+    [ -n "$_prev" ] && [ "$_prev" != "$_first" ] && cp "$X/gpm-ev-first.lpd" "$_prev"
+fi
+if [ -n "$MOCK_FROM" ]; then
+    mkdir -p "$X/from"
+    unpack "$(cd "$(dirname "$MOCK_FROM")" && pwd)/$(basename "$MOCK_FROM")" "$X/from"
+fi
 [ "$MOCK_WIFI_CLIENT" = 1 ] && MOCK_USB_DESCRIPTOR=1 && : > "$R/storage/usb0/LEAFIA-WIFI-CLIENT"
 [ "$MOCK_NO_EV" = 1 ] && MOCK_USB_DESCRIPTOR=1 && : > "$R/storage/usb0/EVERGREEN-NO-EV"
 # MOCK_OPT="EVERGREEN-TRACE EVERGREEN-SCREEN-RECOVER": opt-in markers on the install drive
@@ -225,6 +301,32 @@ stage() { rm -rf "$STAGE"; mkdir -p "$STAGE"; cp -R "$X/pkg/." "$STAGE/"; }
 stage
 cd "$X/pkg"; export LPATCH="$X/stub/lpatch_q"
 ok=1
+# set_props "k=v ...": persistent properties, as getprop reads them here
+set_props() { for _kv in $1; do echo "${_kv#*=}" > "$X/prop_${_kv%%=*}"; done; }
+if [ -n "$MOCK_FROM" ]; then
+    set_props "$MOCK_FROM_PROPS"
+    # the older version installed as NEMESIS installs it, then the update: NEMESIS stages
+    # this version and runs the installed one's preuninstall before this one's hooks
+    rm -rf "$STAGE"; mkdir -p "$STAGE"; cp -R "$X/from/pkg/." "$STAGE/"
+    # post.sh ends in the head unit's reboot, which isn't in the sandbox
+    (cd "$X/from/pkg" && hook scripts/pre.sh "$X/from-$REFUSED_N" > "$X/from-pre.log" 2>&1 \
+        && hook scripts/post.sh "$X/from-$REFUSED_N" > "$X/from-post.log" 2>&1) || true
+    if grep -q 'all parts installed' "$X/from-post.log" 2>/dev/null; then
+        echo "OLDER VERSION INSTALL OK $(grep -o -E "(full|basic) mode[^)]*" "$X/from-post.log" | head -1)"
+    else
+        echo "OLDER VERSION INSTALL FAILED"; ok=0
+    fi
+    _cl=0; for _c in libcarplayev.so libcarplayidentity.so; do [ -e "$R/system/lib/$_c" ] && _cl=$((_cl + 1)); done
+    echo "older version: carplay ev $(md5sum "$R/system/lib/libiap2session.so" 2>/dev/null | cut -c1-8), our libraries $_cl"
+    stage
+    if (cd "$X/from/pkg" && hook scripts/preun.sh "$X/from-$REFUSED_N" > "$X/from-preun.log" 2>&1); then
+        echo "update: the older version's preuninstall ran"
+    else
+        echo "update: the older version's preuninstall failed"; ok=0
+    fi
+    : > "$X/pm.calls"
+fi
+set_props "$MOCK_PROPS"
 if hook scripts/pre.sh > "$X/pre.log" 2>&1; then
     hook scripts/post.sh > "$X/post.log" 2>&1 || true
     if grep -q 'all parts installed' "$X/post.log"; then
@@ -270,11 +372,47 @@ if hook scripts/pre.sh > "$X/pre.log" 2>&1; then
     _cs=$(md5sum "$R/system/lib/libiap2session.so" 2>/dev/null | cut -c1-8)
     _cl=0; for _c in libcarplayev.so libcarplayidentity.so; do [ -e "$R/system/lib/$_c" ] && _cl=$((_cl + 1)); done
     echo "carplay ev after install: libiap2session ${_cs:-missing}, our libraries $_cl"
+    _ev8=$(echo "$IAP2_EV" | cut -c1-8)
     case "$_cs:$_cl" in
-        b32703e6:2) [ "$MOCK_NO_EV" = 1 ] && { echo "EVERGREEN-NO-EV but CarPlay EV installed"; ok=0; } ;;
+        "$_ev8:2") [ "$MOCK_NO_EV" = 1 ] && { echo "EVERGREEN-NO-EV but CarPlay EV installed"; ok=0; } ;;
         *:0) ;;
         *) echo "CarPlay EV half installed"; ok=0 ;;
     esac
+    _was=$(grep ' system/lib/libiap2session.so$' "$X/before.md5" | cut -c1-8)
+    case "$MOCK_EXPECT_CARPLAY_EV:$_cs:$_cl" in
+        ":"*|"1:$_ev8:2"|"0:$_was:0") ;;
+        *) echo "CarPlay EV routing not as expected (MOCK_EXPECT_CARPLAY_EV=$MOCK_EXPECT_CARPLAY_EV)"; ok=0 ;;
+    esac
+    # Android Auto's EV half: GPM and the AA library as the +ev lines' builds or the plain ones
+    aa_kind() { # <file on the unit> <manifest kind> <name>
+        _h=$(md5sum < "$1" 2>/dev/null | cut -c1-32)
+        # a "code" line's md5 is the dex it builds; patches/universal/results gives the APK
+        # that dex makes from a known stock APK
+        _k=; [ ! -f "$X/pkg/patches/universal/results" ] ||
+            _k=$(awk -v h="$_h" '$3 == h { print $2 }' "$X/pkg/patches/universal/results")
+        if grep -q "^[^ ]*+ev $2 $3 [^ ]* $_h\$" "$X"/pkg/patches/*/manifest; then echo ev
+        elif grep -q "^[^ +]* $2 $3 [^ ]* $_h\$" "$X"/pkg/patches/*/manifest; then echo plain
+        else
+            _r=other
+            for _d in $_k; do
+                if grep -q "^[^ ]*+ev code $3 [^ ]* $_d\$" "$X"/pkg/patches/*/manifest; then _r=ev; break; fi
+                if grep -q "^[^ +]* code $3 [^ ]* $_d\$" "$X"/pkg/patches/*/manifest; then _r=plain; break; fi
+            done
+            echo $_r
+        fi
+    }
+    _ag=$(aa_kind "$R/system/app/HKMC_GPM.apk" app HKMC_GPM)
+    _al=$(aa_kind "$R/system/lib/libautoreceiver_infobank.so" file libautoreceiver_infobank.so)
+    echo "aa ev after install: GPM $_ag, AA library $_al"
+    case "$MOCK_EXPECT_AA_EV:$_ag:$_al" in
+        ":"*|"1:ev:ev"|"0:plain:plain") ;;
+        *) echo "Android Auto EV not as expected (MOCK_EXPECT_AA_EV=$MOCK_EXPECT_AA_EV)"; ok=0 ;;
+    esac
+    _IFS=$IFS; IFS=';'
+    for _e in $MOCK_EXPECT_LOG; do
+        grep -qF -- "$_e" "$X/pre.log" "$X/post.log" || { echo "not in the install's log: $_e"; ok=0; }
+    done
+    IFS=$_IFS
     if [ "$MOCK_OWNER_WIFI" = 1 ]; then
         # what Tilepad / NEMESIS's WiFi button / stock settings leave after turning the client on
         cp "$X/pkg/comp/1_projection/files/permissions/android.hardware.wifi.xml" "$R/system/etc/permissions/" 2>/dev/null \
@@ -361,11 +499,12 @@ if hook scripts/pre.sh > "$X/pre.log" 2>&1; then
 else
     echo "PREINSTALL REFUSED"; grep -h -E 'FAIL|basic mode' "$X/pre.log" | head -5; ok=0
 fi
-if [ -s "$REFUSED" ]; then
-    echo "toolbox: $(wc -l < "$REFUSED" | tr -d ' ') call(s) the head unit's toolbox refuses or lacks (toolbox-refused.log):"
-    sed 's/^/    /' "$REFUSED"; ok=0
-fi
+for _l in "$X/from-$REFUSED_N" "$REFUSED"; do
+    [ -s "$_l" ] || continue
+    echo "toolbox: $(wc -l < "$_l" | tr -d ' ') call(s) the head unit's toolbox refuses or lacks (${_l##*/}):"
+    sed 's/^/    /' "$_l"; ok=0
+done
 echo "toolbox: $([ "$MOCK_TOOLBOX" = host ] && echo "the host's programs (MOCK_TOOLBOX=host)" || echo "the head unit's (stand-ins)")"
 echo "shell $SH, nemesis ${MOCK_NEMESIS:-before 1.15}, android $([ "$MOCK_ANDROID_DOWN" = 1 ] && echo down || echo up)"
-echo "sandbox (logs: pre.log post.log preun.log): $X"
+echo "sandbox (logs: pre.log post.log preun.log${MOCK_FROM:+, from-*.log}): $X"
 [ $ok = 1 ]
