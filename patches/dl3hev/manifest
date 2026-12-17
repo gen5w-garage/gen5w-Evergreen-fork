@@ -4,4 +4,4 @@
 2_tbt app HKMC_Navi_ExSL dl3hev/HKMC_Navi_ExSL.tbt.lpd ffe7aa183e34beceab9233785857cc62
 3_bridge app Iap2ServerApp dl3hev/Iap2ServerApp.bridge.lpd 75d7fea4d2009be6aa5c840118f58c94
 3_bridge app HKMC_DiPO dl3hev/HKMC_DiPO.bridge.lpd 485b12e96b6ff6e88cbfd5cc01de7cd5
-2_tbt file libautoreceiver_infobank.so common/libautoreceiver_infobank.tbt.lpd c08410a8d32a615b1aa805cd8a243d52
+2_tbt file libautoreceiver_infobank.so common/libautoreceiver_infobank.tbt.lpd afbfd0e6532b8c846a07bf00b3842488
