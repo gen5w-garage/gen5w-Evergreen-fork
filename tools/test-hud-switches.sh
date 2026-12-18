@@ -20,6 +20,7 @@ sed -e "s|/data/nemesis|$T/data/nemesis|g" -e "s|^export PATH=.*|export PATH=$T/
 grep -q "for _d in $T/usb0; do" "$T/pkg/scripts/common.sh" || { echo "FAIL  the install drive's folders are not where the test expects"; exit 1; }
 printf '[nemesis]\nversion=1.0\ntype=install\npath=packages/wireless.carplay.aa.zip\n' > "$T/usb0/NEMESIS.data"
 
+sed -e "s|/data/nemesis|$T/data/nemesis|g" "$ROOT/packages/wireless-carplay-aa/scripts/contract.sh" > "$T/pkg/scripts/contract.sh"
 run() { (cd "$T/pkg" && "$SH" -c ". ./scripts/common.sh; $1") > "$T/out" 2>&1; }
 prop() { cat "$T/props/persist.eg.$1" 2>/dev/null || true; }
 markers() { rm -f "$T/usb0"/EVERGREEN-*; for m in "$@"; do : > "$T/usb0/$m"; done; }
@@ -59,6 +60,17 @@ ok "uninstall: every switch this package turned on is 0" '[ "$(prop ar_hud)" = 0
 ok "uninstall: the switch set another way is left as it is" '[ "$(prop night_hold)" = 1 ]'
 ok "uninstall: no flag files left" '! ls "$T/data/nemesis"/wireless.carplay.aa.hud.* > /dev/null 2>&1'
 
+# The owner sets a switch a marker had turned on (ctl.sh set, through eg_set): it's the owner's
+# from then on, so an update without the marker leaves it, and an uninstall's clear doesn't take it.
+markers EVERGREEN-AR-HUD
+run hud_setup
+run ". ./scripts/contract.sh; eg_set ar_hud 1"
+ok "owner sets a switch a marker turned on: its flag file goes" '[ ! -f "$T/data/nemesis/wireless.carplay.aa.hud.ar_hud" ]'
+markers
+run hud_setup
+ok "update without the marker: the owner's switch stays on" '[ "$(prop ar_hud)" = 1 ]'
+run hud_clear
+ok "uninstall's clear: the owner's switch isn't among this package's" '[ "$(prop ar_hud)" = 1 ]'
 ok "preun: the package's switches are cleared on an uninstall only, not on an update" 'awk "/^if updating; then/ { u = 1 } u && /^else/ { e = 1 } /^ *hud_clear\$/ { n++; if (!e) bad = 1 } END { exit !(n == 1 && !bad) }" "$ROOT/packages/wireless-carplay-aa/scripts/preun.sh"'
 
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/setprop"

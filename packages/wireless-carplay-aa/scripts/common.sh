@@ -183,6 +183,7 @@ trace_setup() {
 # navigation app read (on when 1). A marker on the install drive sets its switch to 1, and a
 # flag file records that this package set it; a later install without the marker, or an
 # uninstall, sets it back to 0. A switch set another way (no flag file) is left as it is.
+# (contract.sh's EG_HUD_FLAG: a switch the owner sets loses its flag file there)
 HUD_FLAG=/data/nemesis/wireless.carplay.aa.hud
 HUD_SWITCHES="ar_hud aa_lanes car_lanes night_hold aa_resume aa_link tbt_log"
 

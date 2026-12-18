@@ -51,3 +51,11 @@ kind=sh
 path=svc/tbt-trace.sh
 uid=root
 mode=restart
+
+# the settings' status (eg.core.*, eg.car.*) and requests (eg.req.core): bin/ctl.sh
+[service.4]
+name=core
+kind=sh
+path=svc/core.sh
+uid=root
+mode=restart

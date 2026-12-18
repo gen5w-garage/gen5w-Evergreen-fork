@@ -13,7 +13,7 @@ ok() { if eval "$2"; then echo "ok    $1"; else echo "FAIL  $1"; fail=1; fi; }
 
 P=$T/pkg; S=$T/root
 mkdir -p "$T/bin" "$P/scripts" "$P/svc" "$S/system/xbin"
-for f in common.sh cars.sh preun.sh; do
+for f in common.sh cars.sh contract.sh preun.sh; do
     sed -e "s|^export PATH=.*|export PATH=$T/bin:/usr/bin:/bin|" -e "s|/system/|$S/system/|g" -e "s|/data/|$S/data/|g" \
         "$ROOT/packages/wireless-carplay-aa/scripts/$f" > "$P/scripts/$f"
 done

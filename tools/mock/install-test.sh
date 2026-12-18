@@ -413,6 +413,9 @@ if hook scripts/pre.sh > "$X/pre.log" 2>&1; then
         grep -qF -- "$_e" "$X/pre.log" "$X/post.log" || { echo "not in the install's log: $_e"; ok=0; }
     done
     IFS=$_IFS
+    # switches the owner set: two of ours, and a property that isn't one of our switches
+    mkdir -p "$R/data/property"
+    for _p in persist.eg.ar_hud persist.eg.aa_dpi persist.eg.other; do echo 1 > "$R/data/property/$_p"; done
     if [ "$MOCK_OWNER_WIFI" = 1 ]; then
         # what Tilepad / NEMESIS's WiFi button / stock settings leave after turning the client on
         cp "$X/pkg/comp/1_projection/files/permissions/android.hardware.wifi.xml" "$R/system/etc/permissions/" 2>/dev/null \
@@ -445,6 +448,14 @@ if hook scripts/pre.sh > "$X/pre.log" 2>&1; then
     else
         echo "Android Auto's saved Bluetooth address after uninstall (feature turned on by the install): $([ -f "$_key" ] && echo kept || echo removed)"
         [ ! -f "$_key" ] && grep -q "^removed the Android Auto app's saved Bluetooth address" "$X/preun.log" || ok=0
+    fi
+    # the switches stay for an update; an uninstall removes ours
+    _props=$(ls "$R/data/property" | tr '\n' ' ')
+    echo "switch files after uninstall: ${_props:-none}"
+    if [ "$MOCK_UPDATE" = 1 ]; then
+        [ "$_props" = "persist.eg.aa_dpi persist.eg.ar_hud persist.eg.other " ] || ok=0
+    else
+        [ "$_props" = "persist.eg.other " ] || ok=0
     fi
     (cd "$R" && find system -type f -exec md5sum {} \; | sort -k2) > "$X/after.md5"
     if [ "$MOCK_OWNER_WIFI" = 1 ]; then

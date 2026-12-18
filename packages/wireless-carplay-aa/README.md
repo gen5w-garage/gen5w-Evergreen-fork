@@ -29,7 +29,8 @@ Everything comes from this repository. To add a car or change an app, see `patch
 GPM and the navigation app read system properties `persist.eg.<name>`, each on only at `1`
 (read again within seconds, except `aa_hevc`, read as GPM starts). An empty marker file next to
 `NEMESIS.data` on the install drive turns one on; installing again without it, or an uninstall,
-turns off what the marker turned on. A switch set another way (`setprop`, as root) is left alone.
+turns off what the marker turned on. A later install leaves a switch set another way (`setprop`
+as root, or `bin/ctl.sh` below) as it is; an uninstall removes the switches `bin/ctl.sh` takes.
 
 | Marker | Switch | What |
 |---|---|---|
@@ -45,3 +46,45 @@ Without a marker, set by hand: `side_roads` (where the 3D view's other roads com
 while unset; `lanes`; `both`; `off`), `aa_dpi` (Android Auto's screen density, 100-320),
 `detailed_logs` (names in the logs) and `aa_hevc` (H.265 video offered to the phone, once a test at
 GPM's start finds a library and a decoder that take it; otherwise H.264 as before).
+
+### For a settings UI: `bin/ctl.sh`
+
+`bin/ctl.sh`, run as root, reads and sets the switches above, and `aa_ev` and `carplay_ev` (Android
+Auto's EV features and CarPlay EV routing, each on while unset, read at the next install or update).
+It also passes requests to the core service, `svc/core.sh`:
+
+```
+nemesis root -c "sh '/data/nemesis/apps/wireless.carplay.aa/bin/ctl.sh' get"
+nemesis root -c "sh '/data/nemesis/apps/wireless.carplay.aa/bin/ctl.sh' set 'ar_hud' '1'"
+nemesis root -c "sh '/data/nemesis/apps/wireless.carplay.aa/bin/ctl.sh' req 'mark' 'ar_right'"
+nemesis root -c "sh '/data/nemesis/apps/wireless.carplay.aa/bin/ctl.sh' set 'adas_log' '1'"
+```
+
+- `get` prints `name=value` lines: each switch as GPM and the navigation app see it (`aa_dpi=240`
+  for the car's own), then `adas_log`, then the status (`core.build`, `core.logs`, `car.hud`,
+  `car.dist_unit`, `adas.since`).
+- `set` takes 0 or 1; `aa_dpi` 100-320, or `default` for the car's own (stored as 240, which GPM
+  doesn't override); `side_roads` `off`, `lanes`, `map` or `both`. A switch set this way is the
+  owner's: a later install without its marker leaves it as it is.
+- `req` (`clear_logs`, or `mark <category>`) prints `seq=<n>` and sets `eg.req.core` to
+  `<verb>[:<arg>]:<uptime>:<n>` (uptime: when it was made, in seconds since boot). The service
+  answers in `eg.res.core` as `<verb>:<n>:ok` or `:failed`, or `:expired` for a request it saw more
+  than 30 s after it was made (not done). A mark (`ar_right`, `ar_early_late`, `ar_wrong_way`,
+  `fork_right`, `fork_wrong`, `roundabout_wrong`, `lanes_wrong`, `spinner`, `other`) adds a line
+  with the time and the category to `/data/nemesis/evergreen/logs/evergreen_marks.log`, and saves
+  the recent system and kernel logs, scrubbed (addresses masked, network names hidden, lines about
+  keys and location left out), in `logs/captures/` (the last 8). Clear Logs removes the
+  turn-by-turn, navigation and driver-assist map logs and the captures, and keeps the marks.
+- `set adas_log 1` or `0` switches the navigation app's driver-assist map log
+  (`debug.eg.adas_log`, not persistent, so the head unit's restart at car-off ends it) at once and
+  records its start (`debug.eg.adas_since`, seconds since 1970, kept while it stays on).
+- A refused `set` or `req` prints `error=<reason>` and exits 1.
+
+The service publishes `debug.eg.adas_log=0` at start, so a settings UI can tell a core that takes
+it; `eg.core.build` (the `BUILD` stamp); and `eg.core.logs` (the turn-by-turn, navigation and
+marks logs' sizes in kB: at start, every 30 s when they changed, and right after a mark or Clear
+Logs). On 260903 firmware it also publishes `eg.car.dist_unit` (`mi` or `km`: GPM gives the
+cluster's distances in the car's unit) and `eg.car.hud` (`<HUD type>:<mode>:<turn-by-turn on the
+HUD>`), from read-only getters of the car's settings service. An uninstall removes the switches
+`ctl.sh` takes (also ones set with `setprop`) and clears the status and requests; an update keeps
+them.
