@@ -588,7 +588,10 @@
       "name": "Kia Sportage",
       "region": "US",
       "chip": "TCC803x",
-      "product_prefix": "NQ5.USA.",
+      "product_prefix": [
+        "NQ5.USA.0000.V015.",
+        "NQ5.USA.S5W_M.V015."
+      ],
       "years": "2023",
       "firmware": "V015.012.260507",
       "status": "supported",
@@ -645,7 +648,10 @@
       "name": "Kia Sportage Hybrid",
       "region": "US",
       "chip": "TCC803x",
-      "product_prefix": "NQ5HEV.USA.",
+      "product_prefix": [
+        "NQ5HEV.USA.0000.V015.",
+        "NQ5HEV.USA.S5W_M.V015."
+      ],
       "years": "2023",
       "firmware": "V015.012.260507",
       "status": "supported",
