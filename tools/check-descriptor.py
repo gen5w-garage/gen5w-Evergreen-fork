@@ -75,9 +75,11 @@ if "any" not in os_items:
             continue
         prefix = line.split()[0]
         if prefix.endswith("."):
-            # the item's leading fields (as many as the prefix has) must match it
-            n = prefix.count(".")
-            ok = any(fnmatch.fnmatchcase(prefix, ".".join(i.split(".")[:n]) + ".") for i in os_items)
+            # the item's leading fields must match the prefix's: at most three, since an
+            # item's fourth is the date and a prefix's the firmware line (V015)
+            n = min(prefix.count("."), 3)
+            lead = ".".join(prefix.split(".")[:n]) + "."
+            ok = any(fnmatch.fnmatchcase(lead, ".".join(i.split(".")[:n]) + ".") for i in os_items)
         else:
             ok = any(fnmatch.fnmatchcase(prefix, i) for i in os_items)
         if not ok:
