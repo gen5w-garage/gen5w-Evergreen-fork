@@ -34,7 +34,7 @@ public class AaLinkTest {
         }
         // Another switch on doesn't turn this one on.
         SystemProperties.clearForTest();
-        for (String s : new String[] {"ar_hud", "night_hold", "aa_resume"}) {
+        for (String s : new String[] {"ar_hud", "aa_lanes", "car_lanes", "night_hold", "aa_resume"}) {
             SystemProperties.setForTest("persist.eg." + s, "1");
         }
         allStock("every other switch on");

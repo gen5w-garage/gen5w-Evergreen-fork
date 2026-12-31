@@ -20,6 +20,7 @@ public class NaviLoggerTest {
         try {
             testAllOff();
             testCompassAfterRoute();
+            testSwitches();
             testTrapRepeatUnderDistTraffic();
             testTunnelToGpm();
         } finally {
@@ -30,7 +31,7 @@ public class NaviLoggerTest {
 
     /**
      * Every switch unset: the hooks the navigation app calls send nothing to GPM (the trap frames,
-     * the tunnel state) and don't start its sender, and the lane frame
+     * the tunnel state, the car's lanes and distance) and don't start its sender, and the lane frame
      * dropped under phone guidance stays dropped (patch_smali_test.py). The car's compass, dropped
      * under phone guidance, goes to the car once when the route ends.
      */
@@ -41,14 +42,18 @@ public class NaviLoggerTest {
         int[] trap = new int[22];
         trap[8] = 35;
         int[] compass = new int[] {8, 0, 90, 0, 0, 0, 0, 0};
+        int offered = LaneLogger.carLanesOfferedForTest();
         int sent = com.mnsoft.navi.d.a.sCompassSent;
         tick();
         com.mnsoft.navi.d.a.sendClusterData(1, trap, null, null, null);
         com.mnsoft.navi.d.a.sendClusterData(0, compass, null, null, null);
         LaneLogger.logTunnelEnterState(1);
+        LaneLogger.sendCarLanesFrame(new byte[] {0, 2, 1, 1});
+        LaneLogger.sendCarLanesDist(new int[] {120, 0, 1});
         route(false);
         LaneLogger.processCarLanesDistForTest(null, android.os.SystemClock.uptimeMillis() + 60000L);
         Thread.sleep(50);
+        assertTrue("every switch off: no car lanes for GPM", LaneLogger.carLanesOfferedForTest() == offered);
         assertTrue("every switch off: no trap frame for GPM", LaneLogger.getTrapSendCountForTest() == 0);
         assertTrue("every switch off: no tunnel state for GPM", LaneLogger.tunnelSendCountForTest() == 0);
         assertTrue("every switch off: GPM's sender not started", !LaneLogger.carLanesSenderStartedForTest());
@@ -144,6 +149,24 @@ public class NaviLoggerTest {
     private static void waitFor(long ms, Cond c) throws Exception {
         long end = System.currentTimeMillis() + ms;
         while (!c.ok() && System.currentTimeMillis() < end) Thread.sleep(20);
+    }
+
+    private static void testSwitches() throws Exception {
+        // The car's lane frames and distance go to GPM only with car_lanes=1
+        int n = LaneLogger.carLanesOfferedForTest();
+        props();
+        LaneLogger.sendCarLanesFrame(new byte[] {0, 2, 1, 1});
+        LaneLogger.sendCarLanesDist(new int[] {120, 0, 1});
+        assertTrue("car_lanes unset: nothing for GPM", LaneLogger.carLanesOfferedForTest() == n);
+        props("persist.eg.car_lanes", "0");
+        LaneLogger.sendCarLanesFrame(new byte[] {0, 2, 1, 1});
+        assertTrue("car_lanes=0: nothing for GPM", LaneLogger.carLanesOfferedForTest() == n);
+        props("persist.eg.car_lanes", "1");
+        LaneLogger.sendCarLanesFrame(new byte[] {0, 2, 1, 1});
+        LaneLogger.sendCarLanesDist(new int[] {120, 0, 1});
+        assertTrue("car_lanes=1: frame and distance for GPM", LaneLogger.carLanesOfferedForTest() == n + 2);
+        props();
+        System.out.println("PASS: switches from persist.eg.*, on only at 1; the car's lanes go to GPM only with car_lanes.");
     }
 
     private static void testTrapRepeatUnderDistTraffic() {

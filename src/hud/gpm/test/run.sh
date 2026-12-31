@@ -3,17 +3,17 @@
 # no-spinner fallback, the AR HUD format and forks, and smooth distance),
 # LaneLogger (switches, the density override),
 # MediaResume (when a press of MEDIA_PLAY follows a dropped session),
-# TbtReplayTest (virtual-time countdown replay),
+# TbtReplayTest (virtual-time countdown and lane-box replay),
 # ConnectivityKey (when the custom key's pop-over is closed), AaLink (the
 # connection timing: GPM's own values unless persist.eg.aa_link is 1), NameProbe
 # (the names GPM sends; NameLines, at most
 # two lines in every name), and DriveReplayTest
 # (recorded drives in test/fixtures replayed through TurnFormat and LaneLogger:
-# the turn display), ClusterBudgetTest (the sends to
+# the turn display, its lanes and the lane box), ClusterBudgetTest (the sends to
 # the cluster through those drives, by kind, against the build before the lane box
 # sequence, and no repeats but keep-alives), SwitchesOffReplayTest (those drives
-# with every switch unset: GPM's own frames, nothing of ours) and PerfBudgetTest (allocation
-# of the bar). Runs on the
+# with every switch unset: GPM's own frames, nothing of ours) and PerfBudgetTest (allocation and time
+# of the lane box rebuild, the verdict and the bar). Runs on the
 # JVM with android-19 plus small android.os shims (test/shim) and the
 # stubs; nothing is written to the repo. Then the smali edits
 # (test/patch_smali_test.py).
@@ -55,5 +55,5 @@ java -cp "$OUT:$AJAR" ClusterBudgetTest test/fixtures
 java -cp "$OUT:$AJAR" SwitchesOffReplayTest test/fixtures
 # C1 only (no escape analysis or dead-allocation removal): what the code allocates is what is
 # counted, as on the head unit's Dalvik
-java -XX:TieredStopAtLevel=1 -cp "$OUT:$AJAR" PerfBudgetTest
+java -XX:TieredStopAtLevel=1 -cp "$OUT:$AJAR" PerfBudgetTest test/fixtures
 "${PYTHON:-python3}" test/patch_smali_test.py

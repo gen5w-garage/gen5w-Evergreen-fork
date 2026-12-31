@@ -588,6 +588,93 @@ def test_vehicle_speed():
     print("PASS: onVehicleSpeedChanged forwards raw car speed and validity.")
 
 
+def test_lane_box_handler_only():
+    # onNextTurnDistance (AA callback thread) must NOT call LaneLogger.onDistanceChanged directly;
+    # updateTBTInfo (handler thread) calls it right after sendHudDist().
+    for e in EDITS.get(TBT_MANAGER, []):
+        if e.method == ".method public onNextTurnDistance(III)V":
+            check("onDistanceChanged" not in e.new, "onNextTurnDistance must not send lane box on callback thread")
+    found = [e for e in EDITS.get(TBT_MANAGER, []) if e.method == ".method private updateTBTInfo()V"
+             and e.old is not None and "sendHudDist()V" in e.old and "onDistanceChanged" in e.new]
+    check(len(found) == 1, f"updateTBTInfo: calls LaneLogger.onDistanceChanged after sendHudDist (found {len(found)})")
+    print("PASS: lane box sends go through updateTBTInfo on the handler thread, not onNextTurnDistance.")
+
+
+SEND_LANES = ".method private sendLanes(Ljava/lang/String;)V"
+LANES_TO_LOGGER = ("invoke-static/range {v3 .. v8}, Lcom/google/android/projection/sink/navigation/LaneLogger;"
+                   "->sendLanes(Landroid/os/Handler;Lcom/hkmc/cluster/NavigationCluster;Ljava/lang/String;[BFI)V")
+
+
+def test_send_lanes_on_handler():
+    # GPM's sendLanes (AA callback thread), with the lane box on: no lane frame sent there, no
+    # lane-string check; its frame, the cluster handler, GPM's distance and unit go to
+    # LaneLogger.sendLanes, which sends on that handler. Off: the base's own check and send.
+    edits = [e for e in EDITS.get(TBT_MANAGER, []) if e.method == SEND_LANES]
+    mgr = "Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;"
+    base = f"""\
+{SEND_LANES}
+    .registers 12
+
+    iget-object v0, p0, {mgr}->mLaneKey:Ljava/lang/String;
+
+    if-eqz v0, :cond_f
+
+    invoke-virtual {{v0, p1}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v1
+
+    if-eqz v1, :cond_f
+
+    return-void
+
+    :cond_f
+    iget-object v0, p0, {mgr}->mClusterService:Lcom/hkmc/cluster/NavigationCluster;
+
+    :cond_28
+    return-void
+
+    :cond_29
+    invoke-virtual {{v0, v2}}, Lcom/hkmc/cluster/NavigationCluster;->updateLaneInfo([B)V
+
+    iput-object p1, p0, {mgr}->mLaneKey:Ljava/lang/String;
+
+    return-void
+.end method
+"""
+    out = apply(TBT_MANAGER, base, edits)
+    check(out is not None, "sendLanes: the stock shape is found")
+    added = inserted_only(base, out)
+    check("updateLaneInfo" not in "".join(added) and out.count("updateLaneInfo") == 1,
+          "sendLanes: the base's one updateLaneInfo, kept; none added")
+    lines = [l.strip() for l in out.splitlines() if l.strip()]
+    gate = "invoke-static {}, Lcom/google/android/projection/sink/navigation/LaneLogger;->isLaneBoxEnabled()Z"
+    k = lines.index(f"iget-object v0, p0, {mgr}->mLaneKey:Ljava/lang/String;")
+    check(lines[k - 3:k] == [gate, "move-result v0", "if-nez v0, :cond_f"],
+          "sendLanes: the lane box on skips the base's lane-string check (to :cond_f, after it)")
+    check(lines[k + 1:k + 7] == ["if-eqz v0, :cond_f", "invoke-virtual {v0, p1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z",
+                                 "move-result v1", "if-eqz v1, :cond_f", "return-void", ":cond_f"],
+          "sendLanes: off, the base's check as it was")
+    i = lines.index(LANES_TO_LOGGER)
+    check(lines[i - 9:i] == [
+        gate, "move-result v3", "if-eqz v3, :cond_lanes_base",
+        f"iget-object v3, p0, {mgr}->mClusterHandler:Lcom/google/android/projection/sink/navigation/a;",
+        "move-object v4, v0",
+        "move-object v5, p1",
+        "move-object v6, v2",
+        f"iget v7, p0, {mgr}->mChangedDistance:F",
+        f"iget v8, p0, {mgr}->mUnit:I",
+    ], "sendLanes: on, the cluster handler, the cluster, the lane string, GPM's frame, distance and unit, in order")
+    check(lines[i + 1:i + 7] == ["goto :goto_lanes_sent", ":cond_lanes_base",
+                                 "invoke-virtual {v0, v2}, Lcom/hkmc/cluster/NavigationCluster;->updateLaneInfo([B)V",
+                                 ":goto_lanes_sent", f"iput-object p1, p0, {mgr}->mLaneKey:Ljava/lang/String;", "return-void"],
+          "sendLanes: off, the base's own send; then only the stock bookkeeping (v3-v8 not read again)")
+    refused(TBT_MANAGER, base.replace("invoke-virtual {v0, v2}", "invoke-virtual {v0, v3}"),
+            "sendLanes: the frame is in another register", edits)
+    refused(TBT_MANAGER, base.replace("    if-eqz v0, :cond_f\n\n    invoke-virtual {v0, p1}", "    if-eqz v0, :cond_e\n\n    invoke-virtual {v0, p1}"),
+            "sendLanes: the lane-string check jumps elsewhere", edits)
+    print("PASS: sendLanes: the lane box on hands the phone's lanes to LaneLogger; off, the base's own check and send.")
+
+
 def test_sideless_fork():
     # A fork with no side: the fork icon (0xac), then the base's own sideless path (:goto_77, where
     # it sets the direction), never the code after the edit's anchor (the ferry check). The base
@@ -1109,6 +1196,8 @@ def main():
         test_exit_cards_at_start()
         test_cluster_ahead_exit()
         test_vehicle_speed()
+        test_lane_box_handler_only()
+        test_send_lanes_on_handler()
         test_sideless_fork()
         test_ontrip_no_estpoint_and_road_name()
         test_waypoint_flag_sides()
