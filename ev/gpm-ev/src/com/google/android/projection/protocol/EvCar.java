@@ -94,6 +94,9 @@ final class EvCar {
     private static final String BCM_LISTENER = "com.hkmc.bcm.IBCMListener";
     private static final String BCM_REGISTER_LISTENER = "registerBCMListener";      // 1 on 260507/260903
     private static final String BCM_ON_DRIVE_MODE_CHANGED = "onDriveModeChanged";  // 0x11 on 260507/260903
+    // The two IBCMListener calls with an out array (0x25, 0x27 on 260903): see BcmListener
+    private static final String BCM_ON_DIGITAL_KEY_DATA = "onDigitalKeyDataChanged";
+    private static final String BCM_ON_MODEM_INFO = "onModemInfoChanged";
 
     // Navigation.BATTERY_INFO_RX packet indices (see
     // com.hkmc.micom.protocol.Navigation$BATTERY_INFO_RX).
@@ -563,8 +566,16 @@ final class EvCar {
      * IBCMListener on the wire: only onDriveModeChanged(int) is read; every
      * other callback (all void) is acknowledged and ignored. Runs on binder
      * threads and only stores an int.
+     *
+     * Two callbacks have an out byte array: the BCM service sends its length
+     * and reads an array of that length back. Without one its readByteArray
+     * throws in the service, inside system_server, which would restart the
+     * head unit. They get an empty (zeroed) one, as an unchanged array.
      */
-    private static final class BcmListener extends Binder {
+    static final class BcmListener extends Binder {
+        private final int digitalKeyData = tx(BCM_LISTENER, BCM_ON_DIGITAL_KEY_DATA);
+        private final int modemInfo = tx(BCM_LISTENER, BCM_ON_MODEM_INFO);
+
         @Override
         protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
             try {
@@ -574,8 +585,17 @@ final class EvCar {
                         int m = data.readInt();
                         sDriveMode = m >= 0 && m <= 0xff ? m : -1;
                     }
+                    boolean outArray = code == digitalKeyData || code == modemInfo;
+                    int length = -1;
+                    if (outArray) {
+                        data.enforceInterface(BCM_LISTENER);
+                        length = data.readInt();
+                    }
                     if (reply != null) {
                         reply.writeNoException();
+                        if (outArray) {
+                            reply.writeByteArray(length < 0 ? null : new byte[length]);
+                        }
                     }
                     return true;
                 }

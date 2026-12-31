@@ -3,8 +3,10 @@
 # vehicle and journal, plain JVM), the EV log row (EvDriveLog, SenderRowTest;
 # android.jar plus small Log/SystemClock shims in test/shim), the EV log
 # aggregation, folder cap and buffered writer (EvLogTest), and the 4.1/8.1
-# capacity scaling (ScaleTest), the transaction lookup by name (TxTest), and
-# the battery % curve and fuel data (EvMapsSocTest).
+# capacity scaling (ScaleTest), the transaction lookup by name (TxTest),
+# the battery % curve and fuel data (EvMapsSocTest), and the replies to the
+# body control service's calls (BcmReplyTest, with the Binder and Parcel of
+# test/shim-binder).
 #   sh gpm-ev/test/run.sh          (VERBOSE=1 to see the EvPrecond log lines)
 set -e
 cd "$(dirname "$0")/.."
@@ -42,3 +44,15 @@ java -cp "$SOUT:$ANDROID_HOME/platforms/android-19/android.jar" \
     com.google.android.projection.protocol.TxTest
 java -cp "$SOUT:$ANDROID_HOME/platforms/android-19/android.jar" \
     com.google.android.projection.protocol.EvMapsSocTest
+
+# On its own: test/shim-binder's Binder and Parcel come before android.jar's
+BOUT=build/test-binder
+rm -rf "$BOUT"
+mkdir -p "$BOUT"
+javac -nowarn -d "$BOUT" -cp "$ANDROID_HOME/platforms/android-19/android.jar" \
+    test/shim-binder/android/os/Parcel.java test/shim-binder/android/os/Binder.java \
+    test/fake/com/hkmc/bcm/IBCMListener.java
+javac -nowarn -d "$BOUT" -cp "$BOUT:$SOUT:$ANDROID_HOME/platforms/android-19/android.jar" \
+    test/BcmReplyTest.java
+java -cp "$BOUT:$SOUT:$ANDROID_HOME/platforms/android-19/android.jar" \
+    com.google.android.projection.protocol.BcmReplyTest
