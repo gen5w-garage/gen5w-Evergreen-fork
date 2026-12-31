@@ -1,5 +1,5 @@
 #!/bin/sh
-# Host test for the navigation app's LaneLogger: its switches and the driver-assist
+# Host test for the navigation app's LaneLogger: its switches, its log and the driver-assist
 # feed's tap. Runs on the JVM with android-19, GPM's android.os shims (src/hud/gpm/test/shim),
 # the NaviConfig stub and a stand-in cluster sender (test/shim, the hook's call order); nothing is written to the repo. Then the tap's caller-thread path is
 # checked to allocate nothing (javap, and NaviPerfTest over 100,000 calls on the JVM), and its

@@ -161,6 +161,8 @@ public class DriveReplayTest {
         boolean switchesOff = false;
         /** ar_hud on, the lane box off (no aa_lanes, no car_lanes): SwitchesOffReplayTest. */
         boolean arOnly = false;
+        /** With switchesOff: the logger on (tbt_log at 1), every other switch unset. */
+        boolean logsOn = false;
         /** With switchesOff: GPM's own turn frame at each dispatch, as GPM would send it, and where the HUD distance differed from GPM's. */
         final List<String> gpmFrames = new ArrayList<String>();
         final List<String> hudChanged = new ArrayList<String>();
@@ -289,6 +291,9 @@ public class DriveReplayTest {
             SystemProperties.clearForTest();
             if (switchesOff) {
                 SystemProperties.setForTest("eg.car.dist_unit", "mi");
+                if (logsOn) {
+                    SystemProperties.setForTest("persist.eg.tbt_log", "1");
+                }
                 LaneLogger.resetSwitchCachesForTest();
                 LaneLogger.setLaneBoxForTest(null);
                 LaneLogger.setNightForTest(-1);
@@ -440,6 +445,7 @@ public class DriveReplayTest {
                 lastMeters = m;
                 lastDisplay = e.i(1);
                 lastUnit = e.i(2);
+                LaneLogger.logDist(m, lastDisplay, lastUnit);
                 TurnFormat.onNextTurnDistance(m, lastDisplay, lastUnit);
                 post();
             } else if ("lanes".equals(e.kind)) {
@@ -574,9 +580,14 @@ public class DriveReplayTest {
     }
 
     static Env replay(Section s, File unitDir, boolean switchesOff, boolean arOnly) {
+        return replay(s, unitDir, switchesOff, arOnly, false);
+    }
+
+    static Env replay(Section s, File unitDir, boolean switchesOff, boolean arOnly, boolean logsOn) {
         Env env = new Env();
         env.switchesOff = switchesOff;
         env.arOnly = arOnly;
+        env.logsOn = logsOn;
         env.init(unitDir);
         for (Ev e : s.evs) env.apply(e);
         long end = s.evs.isEmpty() ? 0 : s.evs.get(s.evs.size() - 1).t;

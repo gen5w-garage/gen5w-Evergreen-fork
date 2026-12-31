@@ -23,6 +23,8 @@ Evergreen installs from a USB drive through [NEMESIS](https://github.com/xwtk/hm
 - **The car's own navigation stays out of the way.** Its lanes and turns don't mix with your phone's while the phone is guiding.
 - **Switching apps is clean.** Going from Apple Maps to Waze (or back) clears the old route from the cluster before the new one appears.
 - **The car's own navigation comes back normally** once you stop using phone directions.
+- **Android Auto on the Ioniq 5 (260903, *in testing*):** roundabouts by exit angle, the destination symbol on its side of the road, and no spinner for turns the cluster doesn't know.
+- **More for Android Auto on the Ioniq 5 (260903), if you want it:** put an empty file next to `NEMESIS.data` on the install drive. `EVERGREEN-AR-HUD`: the car's own 3D turn view as you near a turn. `EVERGREEN-AA-LANES` and `EVERGREEN-CAR-LANES`: the phone's and the car's own lanes in the lane box. `EVERGREEN-NIGHT-HOLD`: day and night colours that don't flip in tunnels and shade. `EVERGREEN-AA-RESUME`: music starts again after a dropped connection. `EVERGREEN-AA-LINK`: steadier wireless connection timing. `EVERGREEN-TBT-LOG`: the turn-by-turn log. Installing again without a file turns its option off. All of them: `packages/wireless-carplay-aa/README.md`.
 
 ### For EV drivers (Android Auto with Google Maps)
 On supported EVs (so far the Hyundai Ioniq 5, US and Canada, on 260507 and 260903, and the Kia EV6, US on 260507 and 260903 and Canada on 260206 and 260903, *in testing*), Evergreen includes the EV features from [egmp-aa-ev-feat](https://github.com/willemcvu/egmp-aa-ev-feat):

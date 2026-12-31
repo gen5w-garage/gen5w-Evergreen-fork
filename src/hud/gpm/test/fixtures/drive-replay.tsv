@@ -1,7 +1,7 @@
 # Drive replay (DriveReplayTest): recorded turn-by-turn callbacks of whole spans, in log order,
 # numbers and lane strings only. <ms> is the uptime from the span's first line.
 #   <ms> turn <event> <side> <angle> <number>  onNextTurn, a maneuver (event < 32)
-#   <ms> nav <type> <exit> <angle> [<slight>]  the navigation dump's maneuver (onRawManeuver; slight 1, its lanes light only slight arrows, is not used)
+#   <ms> nav <type> <exit> <angle> [<slight>]  the navigation dump's maneuver (onRawManeuver; slight 1, its lanes light only slight arrows, is only logged)
 #   <ms> lanes <hex|->                         the phone's lane string (sendLanes)
 #   <ms> dist <meters> <display> <unit>        onNextTurnDistance
 #   <ms> status <s>                            onStatus

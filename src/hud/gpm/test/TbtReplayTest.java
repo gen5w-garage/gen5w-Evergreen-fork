@@ -298,6 +298,7 @@ public class TbtReplayTest {
         void dist(int meters, int disp, int unit) {
             lastDisplay = disp;
             lastUnit = unit;
+            LaneLogger.logDist(meters, disp, unit);
             TurnFormat.onNextTurnDistance(meters, disp, unit);
             handler.post(new Runnable() {
                 @Override public void run() { dispatchUpdateTbt(); }

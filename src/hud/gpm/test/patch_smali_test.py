@@ -158,6 +158,28 @@ def test_ping_timeout():
     print("PASS: wireless ping timeout through AaLink (GPM's 3000 ms unless aa_link), other assignments untouched, other shapes refused.")
 
 
+CLUSTER_TYPE = "Lcom/google/android/projection/proto/Protos$NavigationStatusService$InstrumentClusterType;"
+
+
+def test_nav_cluster_type():
+    e = one_edit(GAL_RECEIVER, "InstrumentClusterType;->ENUM")
+    nav_init = (f"    const/16 v2, 0x9\n\n    const/16 v5, 0x1f4\n\n{e.old}\n    const/16 v7, 0x1e0\n\n"
+                "    invoke-virtual/range {v1 .. v9}, Lcom/google/android/projection/protocol/NavigationStatus;->init("
+                f"IJIL{CLUSTER_TYPE[1:]}III)Z\n")
+    out = apply(GAL_RECEIVER, method(e.method, nav_init), [e])
+    check(out is not None, "nav cluster type: applies to the service's setup")
+    lines = [l.strip() for l in out.splitlines() if l.strip()]
+    i = lines.index("invoke-static {}, Lcom/google/android/projection/sink/navigation/LaneLogger;->navImageMode()Z")
+    check(lines[i + 1:i + 4] == ["move-result v6", "if-eqz v6, :eg_nav_enum", f"sget-object v6, {CLUSTER_TYPE}->IMAGE:{CLUSTER_TYPE}"],
+          "nav cluster type: IMAGE only when navImageMode says so")
+    check(lines[i + 4:i + 8] == ["goto :eg_nav_type", ":eg_nav_enum", f"sget-object v6, {CLUSTER_TYPE}->ENUM:{CLUSTER_TYPE}", ":eg_nav_type"],
+          "nav cluster type: otherwise GPM's ENUM, then on to the same setup call")
+    check(lines[i + 8] == "const/16 v7, 0x1e0", "nav cluster type: the picture size that follows is untouched")
+    refused(GAL_RECEIVER, method(e.method, nav_init.replace("sget-object v6,", "sget-object v5,")), "nav cluster type: another register", [e])
+    refused(GAL_RECEIVER, method(e.method, nav_init.replace("->ENUM:", "->IMAGE:")), "nav cluster type: GPM already asks for pictures", [e])
+    print("PASS: the navigation service asks for turn pictures only when navImageMode is true; GPM's ENUM otherwise.")
+
+
 CONNECTION_HANDLER = "com/google/android/projection/service/GalReceiverService$ConnectionHandler.smali"
 RECONNECT = "Lcom/google/android/projection/service/GalReceiverService;->access$6700(Lcom/google/android/projection/service/GalReceiverService;I)V"
 
@@ -203,6 +225,65 @@ def test_unacked_frames():
         if x is not e and x.method == e.method:
             check(x.new.startswith(x.old) and "move-result" not in x.new, "unacked frames: the other edit only adds a log call")
     print("PASS: unacknowledged video frames through AaLink (GPM's 4 unless aa_link), other shapes refused.")
+
+
+AA_HEVC = "Lcom/google/android/projection/sink/navigation/AaHevc;->"
+AA_HEVC_SRC = HERE.parents[0] / "src/com/google/android/projection/sink/navigation/AaHevc.java"
+GAL_SERVICE = "com/google/android/projection/service/GalReceiverService.smali"
+
+
+def test_aa_hevc_hooks():
+    """The codec type offered goes through AaHevc.codecType (GPM's 3 unless aa_hevc and its test
+    say 7), the phone's choice to AaHevc.onSetup, and the test starts with GPM's service."""
+    src = AA_HEVC_SRC.read_text()
+    getnum = "invoke-virtual {p1}, Lcom/google/android/projection/proto/Protos$MediaCodecType;->getNumber()I"
+    native = "invoke-virtual {p0, v0}, Lcom/google/android/projection/protocol/VideoSink;->nativeSetCodecType(I)V"
+    e = hook(VIDEO_SINK, AA_HEVC + "codecType(I)I")
+    check(e.method == ".method public setCodecType(Lcom/google/android/projection/proto/Protos$MediaCodecType;)V",
+          "codecType: in VideoSink.setCodecType")
+    base = method(e.method, f"    {getnum}\n\n" + e.old)
+    out = apply(VIDEO_SINK, base, [e])
+    check(out is not None, "codecType: the stock shape is found")
+    check(inserted_only(base, out) == ["invoke-static {v0}, " + AA_HEVC + "codecType(I)I", "move-result v0"],
+          "codecType: only the call and its move-result into v0 are added")
+    lines = insns(out)
+    k = lines.index("invoke-static {v0}, " + AA_HEVC + "codecType(I)I")
+    check(lines[k - 2:k] == [getnum, "move-result v0"] and lines[k + 1:k + 3] == ["move-result v0", native],
+          "codecType: between GPM's type (getNumber) and nativeSetCodecType, the same register")
+    check(re.search(r"public static int codecType\(int gpm\)", src) is not None,
+          "codecType: AaHevc.codecType takes and returns GPM's int")
+    refused(VIDEO_SINK, out, "codecType: already patched", [e])
+    refused(VIDEO_SINK, method(e.method, e.old.replace("move-result v0", "move-result v1")),
+            "codecType: the type is in another register", [e])
+    refused(VIDEO_SINK, method(e.method, e.old.replace("nativeSetCodecType", "nativeSetOther")),
+            "codecType: the type goes elsewhere", [e])
+    refused(VIDEO_SINK, method(e.method.replace("(", "Other(", 1), e.old), "codecType: the method is missing", [e])
+
+    e = hook(VIDEO_SINK, AA_HEVC + "onSetup(I)V")
+    check(e.method == ".method public setupCallback(I)I", "onSetup: in VideoSink.setupCallback")
+    base = (f"{e.method}\n    .registers 3\n\n{e.old}\n    invoke-interface {{v0}}, "
+            "Lcom/google/android/projection/protocol/VideoSink$ProjectionListener;->onPreparedVideo()V\n\n"
+            "    const/4 v0, 0x0\n\n    return v0\n.end method\n")
+    out = apply(VIDEO_SINK, base, [e])
+    check(out is not None, "onSetup: the stock shape is found")
+    check(inserted_only(base, out) == ["invoke-static {p1}, " + AA_HEVC + "onSetup(I)V"], "onSetup: only the call is added")
+    check(insns(out)[2] == "invoke-static {p1}, " + AA_HEVC + "onSetup(I)V",
+          "onSetup: first thing in the method, with the Setup's type (p1)")
+    check(re.search(r"public static void onSetup\(int type\)", src) is not None, "onSetup: AaHevc.onSetup(int)")
+
+    e = hook(GAL_SERVICE, AA_HEVC + "onServiceCreate()V")
+    check(e.method == ".method public final onCreate()V", "onServiceCreate: in GalReceiverService.onCreate")
+    base = method(e.method, e.old + "\n    sget-object v0, Lcom/google/android/projection/service/GalReceiverService;->TAG:Ljava/lang/String;\n")
+    out = apply(GAL_SERVICE, base, [e])
+    check(out is not None, "onServiceCreate: the stock shape is found")
+    lines = insns(out)
+    k = lines.index("invoke-static {}, " + AA_HEVC + "onServiceCreate()V")
+    check(lines[k - 1] == e.old.strip() and inserted_only(base, out) == ["invoke-static {}, " + AA_HEVC + "onServiceCreate()V"],
+          "onServiceCreate: right after the service's super.onCreate, nothing else")
+    check(re.search(r"public static void onServiceCreate\(\)", src) is not None, "onServiceCreate: AaHevc.onServiceCreate()")
+    refused(GAL_SERVICE, method(e.method, "    nop\n"), "onServiceCreate: super.onCreate is not there", [e])
+    check(AA_HEVC[:-2] in MARKERS, "AaHevc is one of our classes")
+    print("PASS: AaHevc: the codec type offered through codecType (GPM's 3 unless aa_hevc), the Setup's type logged, the test at the service's start.")
 
 
 SESSION = "com/google/android/projection/service/GalConnectionSession.smali"
@@ -458,7 +539,16 @@ def test_reflected_names():
     b.mkdir(parents=True)
     proto.mkdir(parents=True)
 
-    def write(night="setNightMode(I)V", send="v(I)V", field="SENSOR_TYPE_NIGHT_MODE:I"):
+    nav = root / "com/google/android/projection/sink/navigation"
+    nav.mkdir(parents=True)
+
+    def write(night="setNightMode(I)V", send="v(I)V", field="SENSOR_TYPE_NIGHT_MODE:I",
+              road="updateTPCrossroadName(Ljava/lang/String;)V",
+              dest="updateTPFlexibleDestinationName(Ljava/lang/String;)V"):
+        (nav / "GpmNaviTBTManager.smali").write_text(
+            ".class public Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;\n.super Ljava/lang/Object;\n\n"
+            f".method private {road}\n    .registers 4\n    return-void\n.end method\n\n"
+            f".method private {dest}\n    .registers 4\n    return-void\n.end method\n")
         (b / "l.smali").write_text(".class public Lcom/google/android/projection/sink/b/l;\n"
                                    ".super Lcom/google/android/projection/sink/b/k;\n\n"
                                    f".method public final {night}\n    .registers 2\n    return-void\n.end method\n")
@@ -484,6 +574,10 @@ def test_reflected_names():
     check(not passes(), "reflected names: refused without the superclass's send")
     write(field="SENSOR_TYPE_NIGHT:I")
     check(not passes(), "reflected names: refused without the sensor type field")
+    write(road="updateTPCrossroadName(Ljava/lang/Object;)V")
+    check(not passes(), "reflected names: refused without the road name sender the name probe calls")
+    write(dest="updateTPDestinationName(Ljava/lang/String;)V")
+    check(not passes(), "reflected names: refused without the destination name sender the name probe calls")
     write()
     P.check_reflected(root, "navi")
     print("PASS: the names our classes look up at run time are checked against the base.")
@@ -554,11 +648,13 @@ def test_cluster_ahead_exit():
 
 
 VEHICLE_SPEED_LISTENER = "com/google/android/projection/sink/b/i.smali"
+CAR_SPEED_LOG = "Lcom/google/android/projection/sink/navigation/LaneLogger;->logCarSpeed(IZ)V"
 CAR_SPEED_FMT = "Lcom/google/android/projection/sink/navigation/TurnFormat;->onVehicleSpeed(IZ)V"
 
 
 def test_vehicle_speed():
-    e = hook(VEHICLE_SPEED_LISTENER, CAR_SPEED_FMT)
+    e = hook(VEHICLE_SPEED_LISTENER, CAR_SPEED_LOG)
+    check(CAR_SPEED_FMT in e.new, "onVehicleSpeedChanged: also feeds TurnFormat.onVehicleSpeed")
     body = """\
     invoke-static {p1}, Lcom/google/android/projection/sink/d/d;->ao(I)Z
 
@@ -579,13 +675,14 @@ def test_vehicle_speed():
     check(out is not None, "onVehicleSpeedChanged: stock shape is found")
     lines = [l.strip() for l in out.splitlines() if l.strip()]
     i = lines.index("move-result v0")
-    check(lines[i + 1:i + 3] == [
+    check(lines[i + 1:i + 4] == [
+        "invoke-static {p1, v0}, " + CAR_SPEED_LOG,
         "invoke-static {p1, v0}, " + CAR_SPEED_FMT,
         "if-eqz v0, :cond_c",
-    ], "onVehicleSpeedChanged: records car speed right after ao(p1) before branching on v0")
+    ], "onVehicleSpeedChanged: logs and records car speed right after ao(p1) before branching on v0")
     refused(VEHICLE_SPEED_LISTENER, method(e.method, body.replace("move-result v0", "move-result v1")),
             "onVehicleSpeedChanged: validity register changed")
-    print("PASS: onVehicleSpeedChanged forwards raw car speed and validity.")
+    print("PASS: onVehicleSpeedChanged logs and forwards raw car speed and validity.")
 
 
 def test_lane_box_handler_only():
@@ -668,6 +765,8 @@ def test_send_lanes_on_handler():
                                  "invoke-virtual {v0, v2}, Lcom/hkmc/cluster/NavigationCluster;->updateLaneInfo([B)V",
                                  ":goto_lanes_sent", f"iput-object p1, p0, {mgr}->mLaneKey:Ljava/lang/String;", "return-void"],
           "sendLanes: off, the base's own send; then only the stock bookkeeping (v3-v8 not read again)")
+    check(lines[lines.index(":cond_28") + 1].endswith("LaneLogger;->logRejectedLanes(Ljava/lang/String;)V"),
+          "sendLanes: rejected lanes are logged")
     refused(TBT_MANAGER, base.replace("invoke-virtual {v0, v2}", "invoke-virtual {v0, v3}"),
             "sendLanes: the frame is in another register", edits)
     refused(TBT_MANAGER, base.replace("    if-eqz v0, :cond_f\n\n    invoke-virtual {v0, p1}", "    if-eqz v0, :cond_e\n\n    invoke-virtual {v0, p1}"),
@@ -723,7 +822,7 @@ def test_sideless_fork():
 
 def test_ontrip_no_estpoint_and_road_name():
     trip_edits = [e for e in EDITS.get(TBT_MANAGER, []) if e.method == ".method public onTrip(III)V"]
-    check(len(trip_edits) == 1, f"onTrip: one edit (skip the mEstPoint write), got {len(trip_edits)}")
+    check(len(trip_edits) == 2, f"onTrip: two edits (logTrip + skip the mEstPoint write), got {len(trip_edits)}")
     skip = [e for e in trip_edits if e.old is not None and "0x800" in e.old]
     check(len(skip) == 1, "onTrip: one edit on the 0x800 branch")
     e = skip[0]
@@ -752,6 +851,7 @@ def test_ontrip_no_estpoint_and_road_name():
     kept = apply(TBT_MANAGER, base_trip, [x for x in trip_edits if x is not e])
     kl = [l.strip() for l in kept.splitlines() if l.strip()] if kept else []
     check(kept is not None and "const/4 v0, 0x0" not in kl, "onTrip: without that edit the branch tests the bit, so the check above can fail")
+    check("LaneLogger;->logTrip(III)V" in out_trip, "onTrip: keeps logTrip")
     check(write in out_trip and "and-int/lit16 v0, p3, 0xff" in out_trip, "onTrip: the rest of the method is left as it is")
     writers = [x.method for x in EDITS.get(TBT_MANAGER, []) if "mEstPoint" in x.new]
     check(not writers, f"no edit writes mEstPoint: GPM's onNextTurn(32) sets it, onStatus resets it ({writers})")
@@ -970,8 +1070,8 @@ NAME_PROBE = "Lcom/google/android/projection/sink/navigation/NameProbe;->"
 
 
 def test_name_probe_hooks():
-    """The road name (cluster and HUD list) and the destination name go through NameProbe:
-    each hook takes the name's own register and
+    """The road name (cluster and HUD list) and the destination name go through NameProbe, which
+    gives back what it gets unless the probe is on: each hook takes the name's own register and
     puts the result back in it before the name is used."""
     road_sig = ".method private updateTPCrossroadName(Ljava/lang/String;)V"
     dest_sig = ".method private updateTPFlexibleDestinationName(Ljava/lang/String;)V"
@@ -1186,8 +1286,10 @@ def main():
     try:
         test_every_edit_on_its_anchor()
         test_ping_timeout()
+        test_nav_cluster_type()
         test_reconnect_wait()
         test_unacked_frames()
+        test_aa_hevc_hooks()
         test_media_resume_hooks()
         test_connectivity_key_hooks()
         test_app_calls()

@@ -179,6 +179,58 @@ trace_setup() {
     return 0
 }
 
+# The turn-by-turn apps' switches: system properties persist.eg.<switch>, which GPM and the
+# navigation app read (on when 1). A marker on the install drive sets its switch to 1, and a
+# flag file records that this package set it; a later install without the marker, or an
+# uninstall, sets it back to 0. A switch set another way (no flag file) is left as it is.
+HUD_FLAG=/data/nemesis/wireless.carplay.aa.hud
+HUD_SWITCHES="ar_hud aa_lanes car_lanes night_hold aa_resume aa_link tbt_log"
+
+# hud_flag <marker> <switch> <what>
+hud_flag() {
+    if drive_has "$1"; then
+        setprop "persist.eg.$2" 1
+        if [ "$(getprop "persist.eg.$2")" = 1 ] && : > "$HUD_FLAG.$2"; then
+            log "$1 on the install drive: $3 on"
+        else
+            log "WARN: could not turn $3 on"
+        fi
+        return 0
+    fi
+    [ -f "$HUD_FLAG.$2" ] && hud_off "$2" "$3 off (no $1 on the install drive)"
+    return 0
+}
+
+# hud_off <switch> <log line>: a switch this package turned on, back to 0
+hud_off() {
+    setprop "persist.eg.$1" 0
+    rm -f "$HUD_FLAG.$1"
+    log "$2"
+}
+
+hud_setup() {
+    hud_flag EVERGREEN-AR-HUD ar_hud "Android Auto: the car's 3D turn view, its distance counted down"
+    # ar_smooth is part of ar_hud now: a switch an earlier install turned on goes back to 0
+    [ -f "$HUD_FLAG.ar_smooth" ] && hud_off ar_smooth "Android Auto: ar_smooth is part of ar_hud now, back to 0"
+    hud_flag EVERGREEN-AA-LANES aa_lanes "Android Auto: the lane box (the phone's lanes, lit or grey, with their distance)"
+    hud_flag EVERGREEN-CAR-LANES car_lanes "Android Auto: the car's own lanes"
+    hud_flag EVERGREEN-NIGHT-HOLD night_hold "Android Auto: day and night kept through tunnels and shade"
+    hud_flag EVERGREEN-AA-RESUME aa_resume "Android Auto: music back after a dropped session"
+    hud_flag EVERGREEN-AA-LINK aa_link "Android Auto: the connection timing (8 s ping timeout, 1 s reconnect, 6 frames)"
+    hud_flag EVERGREEN-TBT-LOG tbt_log "Android Auto: the turn-by-turn and lane log"
+    return 0
+}
+
+# hud_clear: every switch this package turned on, back to 0 (an uninstall only: on an update the
+# flag files stay, and the new version's hud_setup decides from the install drive)
+hud_clear() {
+    local _s
+    for _s in $HUD_SWITCHES; do
+        [ -f "$HUD_FLAG.$_s" ] && hud_off "$_s" "$_s off (uninstall)"
+    done
+    return 0
+}
+
 toast() {
     am broadcast -a com.hkmc.intent.action.TOAST \
         -e com.hkmc.intent.extra.TOAST_MESSAGE "$1" \

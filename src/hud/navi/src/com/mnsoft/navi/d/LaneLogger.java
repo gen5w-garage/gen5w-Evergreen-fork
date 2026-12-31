@@ -1,5 +1,7 @@
 package com.mnsoft.navi.d;
 
+import java.io.File;
+import java.io.FileOutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -12,12 +14,41 @@ import android.util.Log;
 
 public class LaneLogger {
     private static final String TAG = "Leafia";
-    // Each switch is the property persist.eg.<name>, on when 1.
+    // Each switch is the property persist.eg.<name>, on when 1. The package's install script sets
+    // the user-facing ones from EVERGREEN-* markers on the install drive.
     private static volatile Method sPropGet = null;
     private static volatile boolean sPropLogged = false;
+    // The log is in the app's own files folder (evergreen/, 0700): only its uid and root can read it.
+    private static final String PKG = "com.mnsoft.navi";
+    private static final String LOG_NAME = "evergreen_tbt_navi.log";
+    private static volatile File sLogDirForTest = null;
+    private static final String BUILD_HEADER = "EvergreenNaviLogger version=260903-option1-v3\n";
+    private static final long MAX_SIZE = 4 * 1024 * 1024; // 4 MB
+    private static final char[] HEX_CHARS = "0123456789abcdef".toCharArray();
 
+    private static final int QUEUE_CAPACITY = 2048;
+    private static final BlockingQueue<String> sQueue = new ArrayBlockingQueue<String>(QUEUE_CAPACITY);
+    private static volatile int sDropCount = 0;
     private static volatile Thread sWorker = null;
     private static final Object sInitLock = new Object();
+
+    private static volatile boolean sEnabledCache = false;
+    private static volatile long sLastCheckTime = 0;
+    private static volatile boolean sDetailedCache = false;
+    private static volatile long sLastDetailedCheckTime = 0;
+
+    private static volatile boolean sLastProjRoute = false;
+    private static volatile boolean sProjRouteInitialized = false;
+
+    public static boolean isEnabled() {
+        long now = SystemClock.uptimeMillis();
+        if (now - sLastCheckTime > 2000) {
+            sLastCheckTime = now;
+            sEnabledCache = switchOn("tbt_log");
+            refreshAdasSwitch();
+        }
+        return sEnabledCache;
+    }
 
     /** A system property, or "" when it is unset or can't be read. The process's first read is logged once. */
     static String prop(String key) {
@@ -49,8 +80,73 @@ public class LaneLogger {
         return "1".equals(prop("persist.eg." + name));
     }
 
+    /** persist.eg.detailed_logs: destination, street and crossroad names go in the log only when 1. */
+    static boolean isDetailed() {
+        long now = SystemClock.uptimeMillis();
+        if (now - sLastDetailedCheckTime > 2000) {
+            sLastDetailedCheckTime = now;
+            sDetailedCache = "1".equals(prop("persist.eg.detailed_logs"));
+        }
+        return sDetailedCache;
+    }
+
+    /** A name as logged: itself with detailed logs, else only its length ("<n chars>"). */
+    static String name(String s) {
+        if (s == null || s.length() == 0) return "";
+        return isDetailed() ? s : "<" + s.codePointCount(0, s.length()) + " chars>";
+    }
+
+    /** Values that may be positions, as logged: themselves with detailed logs, else only how many ("<n values>"). */
+    static String positions(double[] arr) {
+        if (arr == null) return "null";
+        return isDetailed() ? formatDoubles(arr) : "<" + arr.length + " values>";
+    }
+
+    /** Bytes that may carry text, as logged: hex (at most max bytes) with detailed logs, else only their length ("<n bytes>"). */
+    static String payload(byte[] b, int max) {
+        if (b == null) return "null";
+        return isDetailed() ? bytesToHex(b, 0, Math.min(b.length, max)) : "<" + b.length + " bytes>";
+    }
+
+    /** <the app's files folder>/evergreen, created 0700 if need be. */
+    private static File logDir() {
+        File dir = sLogDirForTest;
+        if (dir == null) {
+            File files = null;
+            try {
+                Context c = getNaviContext();
+                if (c == null) c = currentApplication();
+                if (c != null) files = c.getFilesDir();
+            } catch (Throwable t) {}
+            if (files == null) files = new File("/data/data/" + PKG + "/files");
+            dir = new File(files, "evergreen");
+        }
+        if (!dir.isDirectory()) dir.mkdirs();
+        dir.setReadable(false, false);
+        dir.setWritable(false, false);
+        dir.setExecutable(false, false);
+        dir.setReadable(true, true);
+        dir.setWritable(true, true);
+        dir.setExecutable(true, true);
+        return dir;
+    }
+
+    private static Context currentApplication() {
+        try {
+            return (Context) Class.forName("android.app.ActivityThread").getMethod("currentApplication").invoke(null);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     // Testing hooks
+    public static void setLogDirForTest(File dir) {
+        sLogDirForTest = dir;
+    }
+
     public static void resetSwitchCachesForTest() {
+        sLastCheckTime = 0;
+        sLastDetailedCheckTime = 0;
         sLastAdasCheckTime = Long.MIN_VALUE / 4;
         sLastCarLanesCheckTime = Long.MIN_VALUE / 4;
         sLastFeedCheckTime = Long.MIN_VALUE / 4;
@@ -84,16 +180,19 @@ public class LaneLogger {
         return sNightFeedCache;
     }
 
-    // --- The driver-assist map feed (NativeCall's sendClusterADASUnited): forwarding ---
-    // Cluster forwarding (0x31-0x33) runs whenever persist.eg.ar_hud=1. The navigation engine's
-    // callback threads only copy each message into a ring
+    // --- The driver-assist map feed (NativeCall's sendClusterADAS*): forwarding + optional log ---
+    // Cluster forwarding (0x31-0x33) runs whenever persist.eg.ar_hud=1. Detailed file logging is off unless debug.eg.adas_log is 1 (not persistent: a
+    // restart clears it). The navigation engine's callback threads only copy each message into a ring
     // allocated here once (fixed slots, at most ADAS_SLOT_BYTES each, the cap taken before the copy);
-    // the logger thread drains it.
+    // the logger thread drains it (and writes evergreen_adas_navi.log when debug.eg.adas_log=1).
     static final int ADAS_SLOTS = 256;
     static final int ADAS_SLOT_BYTES = 64;
     static final long ADAS_DRAIN_MS = 200;
+    static final long ADAS_STAT_MS = 10000;
+    static final long ADAS_MAX_SIZE = 4 * 1024 * 1024;
+    private static final String ADAS_LOG_NAME = "evergreen_adas_navi.log";
     /** Which NativeCall method a message came through. */
-    static final int ADAS_UNITED = 1;
+    static final int ADAS_UNITED = 1, ADAS_20 = 2, ADAS_PARSER = 3;
     private static final Object ADAS_LOCK = new Object();
     private static final byte[] sAdasBytes = new byte[ADAS_SLOTS * ADAS_SLOT_BYTES];
     private static final int[] sAdasMethod = new int[ADAS_SLOTS];
@@ -108,20 +207,26 @@ public class LaneLogger {
     private static final int[] sAdasStrings = new int[ADAS_SLOTS];
     private static final long[] sAdasUp = new long[ADAS_SLOTS];
     // Under ADAS_LOCK: the oldest slot and how many are filled; what came, didn't fit, was cut
-    private static int sAdasHead = 0, sAdasCount = 0;
+    private static int sAdasHead = 0, sAdasCount = 0, sAdasMaxCount = 0;
     private static long sAdasSeen = 0, sAdasDropped = 0, sAdasCut = 0;
+    /** The time adasPut took on its callers' threads (ns): in all, and the longest since the last adas-stat. */
+    private static long sAdasNs = 0, sAdasNsMax = 0;
     private static volatile boolean sAdasOn = false;
+    private static volatile boolean sAdasLogOn = false;
     private static volatile boolean sAdasFwdOn = false;
+    private static volatile boolean sAdasOnForTest = false;
     private static volatile boolean sAdasFwdForTest = false;
     private static volatile long sLastAdasCheckTime = Long.MIN_VALUE / 4;
 
-    /** ar_hud, for the forwarding. */
+    /** debug.eg.adas_log, and ar_hud for the forwarding. */
     private static void refreshAdasSwitch() {
         long now = SystemClock.uptimeMillis();
-        if (now - sLastAdasCheckTime <= 2000 && !sAdasFwdForTest) return;
+        if (now - sLastAdasCheckTime <= 2000 && !sAdasOnForTest && !sAdasFwdForTest) return;
         sLastAdasCheckTime = now;
+        boolean logOn = sAdasOnForTest || "1".equals(prop("debug.eg.adas_log"));
         boolean fwdOn = sAdasFwdForTest || switchOn("ar_hud");
-        boolean on = fwdOn;
+        boolean on = logOn || fwdOn;
+        sAdasLogOn = logOn;
         sAdasFwdOn = fwdOn;
         sAdasOn = on;
         if (on) ensureWorker();
@@ -130,8 +235,20 @@ public class LaneLogger {
     /** NativeCall.sendClusterADASUnited, at its start: type 0x31-0x3d carry bytes, 0x17eb ints. */
     public static void tapAdasUnited(int type, int[] ints, double[] doubles, String[] strings, byte[] bytes) {
         if (!sAdasOn) return;
-        if (type < 0x31 || type > 0x33 || bytes == null || bytes.length < 8) return;
+        if (!sAdasLogOn && (type < 0x31 || type > 0x33 || bytes == null || bytes.length < 8)) return;
         adasPut(ADAS_UNITED, type, bytes, ints, doubles, strings);
+    }
+
+    /** NativeCall.sendClusterADAS20, at its start: ints, doubles and strings. */
+    public static void tapAdas20(int type, int[] ints, double[] doubles, String[] strings) {
+        if (!sAdasLogOn) return;
+        adasPut(ADAS_20, type, null, ints, doubles, strings);
+    }
+
+    /** NativeCall.sendClusterADASParser, at its start: bytes. */
+    public static void tapAdasParser(byte[] bytes, int type) {
+        if (!sAdasLogOn) return;
+        adasPut(ADAS_PARSER, type, bytes, null, null, null);
     }
 
     /**
@@ -141,11 +258,13 @@ public class LaneLogger {
      */
     static void adasPut(int method, int type, byte[] bytes, int[] ints, double[] doubles, String[] strings) {
         try {
+            long t0 = System.nanoTime();
             long up = SystemClock.uptimeMillis();
             synchronized (ADAS_LOCK) {
                 sAdasSeen++;
                 if (sAdasCount >= ADAS_SLOTS) {
                     sAdasDropped++;
+                    adasTimed(t0);
                     return;
                 }
                 int slot = (sAdasHead + sAdasCount) % ADAS_SLOTS;
@@ -179,14 +298,28 @@ public class LaneLogger {
                 sAdasStrings[slot] = strings != null ? strings.length : -1;
                 sAdasUp[slot] = up;
                 sAdasCount++;
+                if (sAdasCount > sAdasMaxCount) sAdasMaxCount = sAdasCount;
+                adasTimed(t0);
             }
         } catch (Throwable t) {
             // Never throw into the navigation engine
         }
     }
 
+    /** Under ADAS_LOCK: adasPut's time since t0 into its counts. */
+    private static void adasTimed(long t0) {
+        long dt = System.nanoTime() - t0;
+        sAdasNs += dt;
+        if (dt > sAdasNsMax) sAdasNsMax = dt;
+    }
+
     // The logger thread's side (only it touches these)
     private static final byte[] sDrainBytes = new byte[ADAS_SLOT_BYTES];
+    private static final java.util.Map<Long, String> sAdasLast = new java.util.HashMap<Long, String>();
+    private static final java.util.Map<Long, Integer> sAdasRepeats = new java.util.HashMap<Long, Integer>();
+    private static FileOutputStream sAdasFos = null;
+    private static File sAdasFile = null;
+    private static long sAdasLogged = 0, sAdasRepeated = 0, sAdasLastStat = 0;
 
     // Decoded horizon state forwarded to GPM (only the logger thread updates these)
     private static final int ADAS_BATCH_MAX_STUBS = 16;
@@ -206,7 +339,7 @@ public class LaneLogger {
 
     /**
      * Each pass of the logger thread: the switch read again (at most every 2 s), so switching it
-     * off takes effect without waiting for one of the navigation app's
+     * off takes effect and closes the file without waiting for one of the navigation app's
      * hooks, then the ring drained.
      */
     private static void adasTick() {
@@ -214,7 +347,7 @@ public class LaneLogger {
         if (!sAdasDrainPausedForTest) drainAdas();
     }
 
-    /** On the logger thread: the ring's messages into the GPM forward queue. */
+    /** On the logger thread: the ring's messages into the ADAS file and/or GPM forward queue. */
     static void drainAdas() {
         synchronized (ADAS_DRAIN_LOCK) {
             drainAdasLocked();
@@ -223,7 +356,7 @@ public class LaneLogger {
 
     private static void drainAdasLocked() {
         try {
-            int method, type, n;
+            int method, type, len, n, doubles, strings;
             boolean asInts;
             long up;
             int stubCount = 0;
@@ -241,6 +374,9 @@ public class LaneLogger {
                 sAdasOdo = 0;
                 sAdasLastPosOffset = 0;
                 horizonReset = true;
+                if (isEnabled()) {
+                    enqueue(prefix("adas-drop") + "dropped=" + curDropped + "\tgen=" + sAdasHorizonGen + "\n");
+                }
             }
             while (true) {
                 synchronized (ADAS_LOCK) {
@@ -248,14 +384,34 @@ public class LaneLogger {
                     int slot = sAdasHead;
                     method = sAdasMethod[slot];
                     type = sAdasType[slot];
+                    len = sAdasLen[slot];
                     n = sAdasCopied[slot];
                     asInts = sAdasInts[slot];
+                    doubles = sAdasDoubles[slot];
+                    strings = sAdasStrings[slot];
                     up = sAdasUp[slot];
                     System.arraycopy(sAdasBytes, slot * ADAS_SLOT_BYTES, sDrainBytes, 0, n);
                     sAdasHead = (sAdasHead + 1) % ADAS_SLOTS;
                     sAdasCount--;
                 }
                 lastUp = up;
+                if (sAdasLogOn) {
+                    String hex = bytesToHex(sDrainBytes, 0, n);
+                    Long key = Long.valueOf(((long) method << 32) | (type & 0xffffffffL));
+                    String body = len + "\t" + (asInts ? "i" : "b") + "\t" + hex
+                            + (doubles >= 0 || strings >= 0 ? "\t<" + Math.max(0, doubles) + " values>\t<" + Math.max(0, strings) + " strings>" : "");
+                    if (body.equals(sAdasLast.get(key))) {
+                        Integer r = sAdasRepeats.get(key);
+                        sAdasRepeats.put(key, r == null ? 1 : r + 1);
+                        sAdasRepeated++;
+                    } else {
+                        Integer r = sAdasRepeats.remove(key);
+                        sAdasLast.put(key, body);
+                        writeAdas(System.currentTimeMillis() + "\t" + up + "\tadas-rx\t" + method + "\t" + type + "\t" + body
+                                + (r != null ? "\tprev-repeats=" + r : "") + "\n");
+                        sAdasLogged++;
+                    }
+                }
                 if (sAdasFwdOn && method == ADAS_UNITED && !asInts && n >= 8) {
                     if (type == 0x31) {
                         int posOff = (sDrainBytes[0] & 0xff) | ((sDrainBytes[1] & 0x1f) << 8);
@@ -325,9 +481,53 @@ public class LaneLogger {
                     }
                 }
             }
+            if (sAdasLogOn && now - sAdasLastStat >= ADAS_STAT_MS) {
+                sAdasLastStat = now;
+                long seen, dropped, cut, ns, nsMax;
+                int max;
+                synchronized (ADAS_LOCK) {
+                    seen = sAdasSeen;
+                    dropped = sAdasDropped;
+                    cut = sAdasCut;
+                    max = sAdasMaxCount;
+                    sAdasMaxCount = sAdasCount;
+                    ns = sAdasNs;
+                    nsMax = sAdasNsMax;
+                    sAdasNsMax = 0;
+                }
+                writeAdas(System.currentTimeMillis() + "\t" + now + "\tadas-stat\tseen=" + seen + "\tlogged=" + sAdasLogged
+                        + "\trepeats=" + sAdasRepeated + "\tdropped=" + dropped + "\tcut=" + cut + "\tring-max=" + max
+                        + "\tput-ns=" + ns + "\tput-ns-max=" + nsMax + "\n");
+            }
+            if (sAdasFos != null) sAdasFos.flush();
+            if (!sAdasLogOn && sAdasFos != null) {
+                try { sAdasFos.close(); } catch (Throwable ignored) {}
+                sAdasFos = null;
+            }
         } catch (Throwable t) {
-            // Never throw
+            if (sAdasFos != null) {
+                try { sAdasFos.close(); } catch (Throwable ignored) {}
+                sAdasFos = null;
+            }
         }
+    }
+
+    private static void writeAdas(String line) throws java.io.IOException {
+        if (sAdasFile != null && sAdasFile.exists() && sAdasFile.length() > ADAS_MAX_SIZE) {
+            if (sAdasFos != null) {
+                try { sAdasFos.close(); } catch (Throwable ignored) {}
+                sAdasFos = null;
+            }
+            rotateLogs(sAdasFile);
+        }
+        if (sAdasFos == null || sAdasFile == null || !sAdasFile.exists()) {
+            if (sAdasFos != null) {
+                try { sAdasFos.close(); } catch (Throwable ignored) {}
+            }
+            sAdasFile = new File(logDir(), ADAS_LOG_NAME);
+            sAdasFos = openLog(sAdasFile);
+        }
+        sAdasFos.write(line.getBytes("UTF-8"));
     }
 
     /** For tests: one pass of the logger thread's ADAS side (the switch, then the ring), run here. */
@@ -341,10 +541,24 @@ public class LaneLogger {
         }
     }
 
+    /** For tests: the ADAS file is open, and the log switch as last read. */
+    public static boolean[] adasStateForTest() {
+        synchronized (ADAS_DRAIN_LOCK) {
+            return new boolean[]{sAdasFos != null, sAdasLogOn};
+        }
+    }
+
     /** For tests: drain the ring now (as the logger thread does); paused, the logger thread leaves it to the test. */
     public static void drainAdasForTest(boolean pauseWorker) {
         sAdasDrainPausedForTest = pauseWorker;
         drainAdas();
+    }
+
+    /** For tests: the switch as if debug.eg.adas_log were set (true) or as the property says (false). */
+    public static void setAdasForTest(boolean on) {
+        sAdasOnForTest = on;
+        sLastAdasCheckTime = Long.MIN_VALUE / 4;
+        refreshAdasSwitch();
     }
 
     /** For tests: enable or disable cluster ADAS forwarding directly. */
@@ -359,7 +573,7 @@ public class LaneLogger {
         return sLastAdasFwdPacketForTest;
     }
 
-    /** For tests: the ring emptied and its counts back to 0, the drain's memory cleared. */
+    /** For tests: the ring emptied and its counts back to 0, the drain's memory and file closed. */
     public static void resetAdasForTest() {
         synchronized (ADAS_DRAIN_LOCK) {
             resetAdasLocked();
@@ -370,10 +584,18 @@ public class LaneLogger {
         synchronized (ADAS_LOCK) {
             sAdasHead = 0;
             sAdasCount = 0;
+            sAdasMaxCount = 0;
             sAdasSeen = 0;
             sAdasDropped = 0;
             sAdasCut = 0;
+            sAdasNs = 0;
+            sAdasNsMax = 0;
         }
+        sAdasLast.clear();
+        sAdasRepeats.clear();
+        sAdasLogged = 0;
+        sAdasRepeated = 0;
+        sAdasLastStat = 0;
         sAdasOdo = 0;
         sAdasLastPosOffset = 0;
         sAdasPosFrc = 0;
@@ -383,6 +605,11 @@ public class LaneLogger {
         sAdasLastFwdDropped = 0;
         sLastAdasPosFwdMs = 0;
         sLastAdasFwdPacketForTest = null;
+        if (sAdasFos != null) {
+            try { sAdasFos.close(); } catch (Throwable ignored) {}
+            sAdasFos = null;
+        }
+        sAdasFile = null;
     }
 
     /** For tests: {in the ring, seen, dropped, cut}. */
@@ -390,6 +617,19 @@ public class LaneLogger {
         synchronized (ADAS_LOCK) {
             return new long[]{sAdasCount, sAdasSeen, sAdasDropped, sAdasCut};
         }
+    }
+
+    private static boolean checkProjRoute() {
+        boolean isProj = false;
+        try {
+            isProj = com.mnsoft.navi.util.NaviConfig.projectionRoute();
+        } catch (Throwable ignored) {}
+        if (!sProjRouteInitialized || isProj != sLastProjRoute) {
+            sProjRouteInitialized = true;
+            sLastProjRoute = isProj;
+            enqueue(prefix("projection-route") + (isProj ? "true" : "false") + "\n");
+        }
+        return isProj;
     }
 
     private static void ensureWorker() {
@@ -410,12 +650,118 @@ public class LaneLogger {
         }
     }
 
+    private static void enqueue(String line) {
+        try {
+            if (!isEnabled()) {
+                return;
+            }
+            ensureWorker();
+            if (!sQueue.offer(line)) {
+                sDropCount++;
+            }
+        } catch (Throwable t) {
+            // Never throw
+        }
+    }
+
+    private static void rotateLogs(File logFile) {
+        try {
+            String path = logFile.getPath();
+            for (int i = 2; i >= 1; i--) {
+                File src = new File(path + "." + i);
+                if (src.exists()) {
+                    File dst = new File(path + "." + (i + 1));
+                    if (dst.exists()) dst.delete();
+                    src.renameTo(dst);
+                }
+            }
+            File r1 = new File(path + ".1");
+            if (r1.exists()) r1.delete();
+            logFile.renameTo(r1);
+        } catch (Throwable t) {
+        }
+    }
+
+    private static FileOutputStream openLog(File logFile) throws java.io.IOException {
+        boolean isNew = !logFile.exists() || logFile.length() == 0;
+        FileOutputStream fos = new FileOutputStream(logFile, true);
+        if (isNew) {
+            String header = System.currentTimeMillis() + "\t" + SystemClock.uptimeMillis() + "\theader\t" + BUILD_HEADER;
+            fos.write(header.getBytes("UTF-8"));
+        }
+        return fos;
+    }
+
     private static void workerLoop() {
+        FileOutputStream fos = null;
+        File logFile = null;
+        long lastFlush = System.currentTimeMillis();
+        long lastSeen = lastFlush;
+
         while (true) {
             try {
-                Thread.sleep(sAdasOn ? ADAS_DRAIN_MS : 1000);
+                String line = sQueue.poll(sAdasOn ? ADAS_DRAIN_MS : 1000, TimeUnit.MILLISECONDS);
                 adasTick();
+
+                // A log removed while open (Clear Logs) starts again as a new file.
+                long nowMs = System.currentTimeMillis();
+                if (fos != null && nowMs - lastSeen > 1000) {
+                    lastSeen = nowMs;
+                    if (!logFile.exists()) {
+                        try { fos.close(); } catch (Throwable ignored) {}
+                        fos = null;
+                    }
+                }
+
+                if (sDropCount > 0) {
+                    int drops = sDropCount;
+                    sDropCount = 0;
+                    String dropMsg = System.currentTimeMillis() + "\t" + SystemClock.uptimeMillis() + "\tqueue-drops\t" + drops + "\n";
+                    if (fos == null) {
+                        logFile = new File(logDir(), LOG_NAME);
+                        fos = openLog(logFile);
+                    }
+                    fos.write(dropMsg.getBytes("UTF-8"));
+                }
+
+                if (line != null) {
+                    if (logFile != null && logFile.exists() && logFile.length() > MAX_SIZE) {
+                        if (fos != null) {
+                            try { fos.close(); } catch (Throwable ignored) {}
+                            fos = null;
+                        }
+                        rotateLogs(logFile);
+                    }
+
+                    if (fos == null) {
+                        logFile = new File(logDir(), LOG_NAME);
+                        fos = openLog(logFile);
+                    }
+
+                    fos.write(line.getBytes("UTF-8"));
+
+                    long now = System.currentTimeMillis();
+                    if (now - lastFlush > 1000) {
+                        fos.flush();
+                        lastFlush = now;
+                    }
+                } else {
+                    if (fos != null) {
+                        fos.flush();
+                        lastFlush = System.currentTimeMillis();
+                    }
+                    if (!isEnabled()) {
+                        if (fos != null) {
+                            try { fos.close(); } catch (Throwable ignored) {}
+                            fos = null;
+                        }
+                    }
+                }
             } catch (Throwable t) {
+                if (fos != null) {
+                    try { fos.close(); } catch (Throwable ignored) {}
+                    fos = null;
+                }
                 try {
                     Thread.sleep(1000);
                 } catch (InterruptedException ignored) {}
@@ -423,10 +769,245 @@ public class LaneLogger {
         }
     }
 
-    /** NativeCall.retCommonStatus, the engine's tunnel state (noteTunnelState). */
+    public static String bytesToHex(byte[] bytes, int start, int length) {
+        if (bytes == null || start >= bytes.length) return "";
+        int end = Math.min(start + length, bytes.length);
+        char[] hex = new char[(end - start) * 2];
+        for (int i = start; i < end; i++) {
+            int v = bytes[i] & 0xFF;
+            hex[(i - start) * 2] = HEX_CHARS[v >>> 4];
+            hex[(i - start) * 2 + 1] = HEX_CHARS[v & 0x0F];
+        }
+        return new String(hex);
+    }
+
+    private static String prefix(String kind) {
+        return System.currentTimeMillis() + "\t" + SystemClock.uptimeMillis() + "\t" + kind + "\t";
+    }
+
+    public static void logDroppedLane(byte[] frame) {
+        try {
+            if (!isEnabled()) return;
+            String fHex = (frame != null) ? bytesToHex(frame, 0, frame.length) : "";
+            enqueue(prefix("navlane") + fHex + "\n");
+        } catch (Throwable t) {}
+    }
+
+    private static String formatInts(int[] arr) {
+        if (arr == null) return "null";
+        StringBuilder sb = new StringBuilder();
+        sb.append("[");
+        for (int i = 0; i < arr.length; i++) {
+            if (i > 0) sb.append(",");
+            sb.append(arr[i]);
+        }
+        sb.append("]");
+        return sb.toString();
+    }
+
+    private static String formatDoubles(double[] arr) {
+        if (arr == null) return "null";
+        StringBuilder sb = new StringBuilder();
+        sb.append("[");
+        for (int i = 0; i < arr.length; i++) {
+            if (i > 0) sb.append(",");
+            sb.append(arr[i]);
+        }
+        sb.append("]");
+        return sb.toString();
+    }
+
+    private static String formatStrings(String[] arr) {
+        if (arr == null) return "null";
+        StringBuilder sb = new StringBuilder();
+        sb.append("[");
+        for (int i = 0; i < arr.length; i++) {
+            if (i > 0) sb.append(",");
+            sb.append(name(arr[i]));
+        }
+        sb.append("]");
+        return sb.toString();
+    }
+
+    public static void logSendClusterData(int type, int[] iArr, double[] dArr, String[] sArr, byte[] bArr) {
+        try {
+            if (!isEnabled()) return;
+            boolean isProj = checkProjRoute();
+
+            String action = "fwd";
+            if (isProj) {
+                if (type == 0x17ef) {
+                    action = "drop";
+                } else if ((type <= 4 && type != 1 && type != 4) || (type >= 100 && type <= 102)) {
+                    action = "drop";
+                }
+            }
+
+            String iStr = formatInts(iArr);
+            String dStr = positions(dArr);
+            String sStr = formatStrings(sArr);
+            String bHex = payload(bArr, Integer.MAX_VALUE);
+
+            enqueue(prefix("sendClusterData") + type + "\t" + action + "\t" + iStr + "\t" + dStr + "\t" + sStr + "\t" + bHex + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logNaviMessageB(int type, int[] iArr, double[] dArr, String[] sArr) {
+        try {
+            if (!isEnabled()) return;
+            boolean isProj = checkProjRoute();
+
+            String action = "fwd";
+            if (isProj && (type == 0x17e6 || type == 0x17ea)) {
+                action = "drop";
+            }
+
+            String iStr = formatInts(iArr);
+            String dStr = positions(dArr);
+            String sStr = formatStrings(sArr);
+
+            enqueue(prefix("navi-msgB") + type + "\t" + action + "\t" + iStr + "\t" + dStr + "\t" + sStr + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logSendClusterParser(byte[] bArr, int type) {
+        try {
+            if (!isEnabled()) return;
+            boolean isProj = checkProjRoute();
+
+            String action = "fwd";
+            if (isProj) {
+                if (type >= 0x4b && type <= 0x4f && type != 0x4b && type != 0x4f) {
+                    action = "drop";
+                } else if (type == 0xf0 || type == 0xf4 || type == 0xf5) {
+                    action = "drop";
+                }
+            }
+
+            int len = (bArr != null) ? bArr.length : 0;
+            String bHex = payload(bArr, 1024);
+
+            enqueue(prefix("navi-parser") + type + "\t" + action + "\t" + len + "\t" + bHex + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logLaneInformation(Object obj) {
+        try {
+            if (!isEnabled()) return;
+            if (obj == null) {
+                enqueue(prefix("navi-tp-lane") + "null\n");
+                return;
+            }
+            Class<?> cls = obj.getClass();
+            int numLanes = cls.getField("numLanes").getInt(obj);
+            byte[] directionInfo = (byte[]) cls.getField("directionInfo").get(obj);
+            byte[] recommendedDirectionInfo = (byte[]) cls.getField("recommendedDirectionInfo").get(obj);
+            byte possibleLaneInfo = cls.getField("possibleLaneInfo").getByte(obj);
+            int leftPocket = cls.getField("leftPocketLane").getInt(obj);
+            int rightPocket = cls.getField("rightPocketLane").getInt(obj);
+            byte overpass = cls.getField("overpassInfo").getByte(obj);
+            byte underpass = cls.getField("underpassInfo").getByte(obj);
+            byte busOnly = cls.getField("busOnlyPassInfo").getByte(obj);
+
+            String dirHex = (directionInfo != null) ? bytesToHex(directionInfo, 0, directionInfo.length) : "";
+            String recHex = (recommendedDirectionInfo != null) ? bytesToHex(recommendedDirectionInfo, 0, recommendedDirectionInfo.length) : "";
+
+            enqueue(prefix("navi-tp-lane") + numLanes + "\t" + dirHex + "\t" + recHex + "\t" + (possibleLaneInfo & 0xFF) + "\t" + leftPocket + "\t" + rightPocket + "\t" + (overpass & 0xFF) + "\t" + (underpass & 0xFF) + "\t" + (busOnly & 0xFF) + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logNaviCluster(String call, String args) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("navi-cluster") + call + "\t" + (args != null ? args : "") + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logNaviOperationStatus(int status, String tag) {
+        try {
+            if (!isEnabled()) return;
+            String t = (tag != null) ? tag : "";
+            logNaviCluster("updateOperationStatus", status + "\t" + t);
+        } catch (Throwable t) {}
+    }
+
+    public static void logNaviOperationStatus(int status) {
+        logNaviOperationStatus(status, "");
+    }
+
+    public static void logResponseNaviDayNightStatus(boolean isDay, String tag) {
+        try {
+            if (!isEnabled()) return;
+            String t = (tag != null) ? tag : "";
+            logNaviCluster("responseNaviDayNightStatus", isDay + "\t" + t);
+        } catch (Throwable t) {}
+    }
+
+    public static void logResponseNaviDayNightStatus(boolean isDay) {
+        logResponseNaviDayNightStatus(isDay, "");
+    }
+
+    public static void logUpdateSTD_NAVI_PE_00_Info(int p1, int p2, int p3, int p4, int p5, int p6) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("navi-pe00") + p1 + "\t" + p2 + "\t" + p3 + "\t" + p4 + "\t" + p5 + "\t" + p6 + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logOnHandleCANStatusCheck(boolean status) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("cluster-req") + "onHandleCANStatusCheck\t" + status + "\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logOnHandleNaviAliveStatus() {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("cluster-req") + "onHandleNaviAliveStatus\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logOnHandleNaviDayNightStatus() {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("cluster-req") + "onHandleNaviDayNightStatus\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logOnHandleNaviSCCSync() {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("cluster-req") + "onHandleNaviSCCSync\n");
+        } catch (Throwable t) {}
+    }
+
+    public static void logNaviDistanceUnit(int unit) {
+        try {
+            if (!isEnabled()) return;
+            logNaviCluster("updateDistanceUnit", Integer.toString(unit));
+        } catch (Throwable t) {}
+    }
+
+    public static void logNaviDistanceUnitNew(int unit) {
+        try {
+            if (!isEnabled()) return;
+            logNaviCluster("updateDistanceUnitNew", Integer.toString(unit));
+        } catch (Throwable t) {}
+    }
+
+    public static void logNaviConfigNightFlag(boolean isNight) {
+        try {
+            if (!isEnabled()) return;
+            enqueue(prefix("navi-night-flag") + isNight + "\n");
+        } catch (Throwable t) {}
+    }
+
     public static void logTunnelEnterState(int state) {
         try {
             noteTunnelState(state);
+            if (!isEnabled()) return;
+            enqueue(prefix("navi-tunnel-state") + state + "\n");
         } catch (Throwable t) {}
     }
 
@@ -614,12 +1195,6 @@ public class LaneLogger {
      */
     public static void noteClusterData(int type, int[] ints) {
         try {
-            // The driver-assist forwarding's switch (ar_hud), read again at most every 2 s
-            refreshAdasSwitch();
-        } catch (Throwable t) {
-            // Never throw
-        }
-        try {
             boolean proj = projectionRouteNow();
             if (sCompassProj && !proj) {
                 sCompassEndAt = SystemClock.uptimeMillis();
@@ -680,6 +1255,7 @@ public class LaneLogger {
                         .getMethod("sendClusterData", int.class, int[].class, double[].class, String[].class, byte[].class)
                         .invoke(null, 0, c.clone(), null, null, null);
                 sCompassSends++;
+                enqueue(prefix("compass-resend") + c[2] + "\n");
             }
         } catch (Throwable t) {
             // Never throw

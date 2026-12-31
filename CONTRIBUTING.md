@@ -59,6 +59,7 @@ tools/lpatch/test.sh                         # lpatch: fresh vs committed build,
 tools/check-downloads.sh                     # the website's kit zips match kits/
 sh src/hud/gpm/test/run.sh                   # Android Auto directions, GPM (needs ANDROID_HOME with android-19)
 sh src/hud/navi/test/run.sh                  # the navigation app's part
+tools/test-hud-switches.sh [mksh]            # the EVERGREEN-* markers for those switches
 sh tools/test-hud-build.sh                   # src/hud/build.sh's steps on a made-up app (no stock files)
 ```
 
