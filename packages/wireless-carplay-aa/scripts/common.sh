@@ -25,10 +25,11 @@ PARTS_REV="5_menu 4_audio 3_bridge 2_tbt 1_projection"
 # (egmp-aa-ev-feat) patches the same GPM and Android Auto library; its EV
 # features are built into this package now. NEMESIS 1.17's LivePatch projection
 # packages (enhanced.projection, projection.carplay-aa, projection.turn-by-turn,
-# projection.wifi-recovery) patch the same apps and libraries; they refuse this
-# package themselves (!wireless.carplay.aa), this catches any version that doesn't.
+# projection.wifi-recovery, projection.ev-routing) patch the same apps and libraries;
+# most refuse this package themselves (!wireless.carplay.aa), this catches any version
+# that doesn't, as projection.ev-routing from 1.3.6.
 # Not a `depends="!..."` line: NEMESIS before 1.16.4 would read it as a dependency.
-LEGACY="wireless.projection projection.tbt wireless.carplay.bt carplay.wifi.audio carplay.debuglog carplay.session aa.ev.model enhanced.projection projection.carplay-aa projection.turn-by-turn projection.wifi-recovery"
+LEGACY="wireless.projection projection.tbt wireless.carplay.bt carplay.wifi.audio carplay.debuglog carplay.session aa.ev.model enhanced.projection projection.carplay-aa projection.turn-by-turn projection.wifi-recovery projection.ev-routing"
 # optional add-ons that sit on top of this package - uninstall them before this one
 ADDONS="projection.cardata"
 
