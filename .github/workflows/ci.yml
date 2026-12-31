@@ -71,8 +71,8 @@ jobs:
           out lpatch  '^(tools/lpatch/|recipes/|tools/mkdelta\.py|tools/mkrecipe\.py)'
           out ev6aac  '^(src/ev6aac/|packages/wireless-carplay-aa/comp/4_audio/files/libev6aac\.so|ev/carplay/native/|ev/carplay/build\.sh|packages/wireless-carplay-aa/comp/2_tbt/files/)'
           out kits    '^(kits/|docs/downloads/|recipes/|tools/build-kit\.sh|tools/check-downloads\.sh|tools/test-recovery-stick\.sh|tools/lpatch/lpatch$)'
-          out package '^(packages/|patches/|recipes/|tools/build-package\.sh|tools/lpatch/lpatch$|tools/lpatch/lpatch\.c|tools/compat-built\.py|docs/data/compat\.json|tools/test-universal\.sh|tools/test-hud-switches\.sh|tools/test-cars\.sh|tools/test-carplay-core\.sh|tools/test-aa-bt-key\.sh|tools/test-install-undo\.sh|tools/test-aa-utf8-cut\.py|tools/mkuniversal\.py|tools/check-descriptor\.py|tools/test-nemesis-data\.sh)'
-          out ev      '^(ev/|src/hud/|tools/test-hud-build\.sh|tools/mkdelta\.py|tools/lpatch/lpatch\.c|packages/wireless-carplay-aa/(scripts/build\.sh|svc/)|tools/test-ev-select\.sh|tools/test-evlog-offload\.sh|tools/test-wifi-client-warn\.sh|tools/test-hotspot-firewall\.sh|tools/ev-check\.py|tools/test-ev-check\.sh|ev/car-reference|tools/test-perf\.sh|tools/perf-lib\.sh|tools/toolbox-stubs\.sh)'
+          out package '^(packages/|patches/|recipes/|tools/build-package\.sh|tools/lpatch/lpatch$|tools/lpatch/lpatch\.c|tools/compat-built\.py|docs/data/compat\.json|tools/test-universal\.sh|tools/test-hud-switches\.sh|tools/test-cars\.sh|tools/test-carplay-core\.sh|tools/test-aa-bt-key\.sh|tools/test-install-undo\.sh|tools/test-aa-utf8-cut\.py|tools/mkuniversal\.py|tools/check-descriptor\.py|tools/test-nemesis-data\.sh|tools/test-ctl\.sh|tools/test-settings-list\.py|tools/test-contract-names\.sh|tools/toolbox-stubs\.sh)'
+          out ev      '^(ev/|src/hud/|tools/test-hud-build\.sh|tools/mkdelta\.py|tools/lpatch/lpatch\.c|packages/wireless-carplay-aa/(scripts/build\.sh|svc/)|tools/test-ev-select\.sh|tools/test-evlog-offload\.sh|tools/test-wifi-client-warn\.sh|tools/test-hotspot-firewall\.sh|tools/test-contract-names\.sh|tools/ev-check\.py|tools/test-ev-check\.sh|ev/car-reference|tools/test-perf\.sh|tools/perf-lib\.sh|tools/toolbox-stubs\.sh)'
 
   build-lpatch:
     name: Build and Test Lpatch
@@ -222,6 +222,16 @@ jobs:
           sh tools/test-hud-switches.sh
           sh tools/test-hud-switches.sh mksh
 
+      - name: Settings (ctl.sh, the uninstall's clear, the list for NEMESIS Manager; bash and mksh)
+        run: |
+          bash tools/test-ctl.sh bash
+          bash tools/test-ctl.sh mksh
+          python3 tools/test-settings-list.py bash
+          python3 tools/test-settings-list.py mksh
+
+      - name: Settings property names and value lengths
+        run: sh tools/test-contract-names.sh
+
       - name: A failed install is undone, or says it isn't (made-up unit, sh and mksh)
         run: |
           sh tools/test-install-undo.sh
@@ -278,6 +288,9 @@ jobs:
         run: |
           sh tools/test-perf.sh
           sh tools/test-perf.sh mksh
+
+      - name: Settings property names the apps use (names and value lengths)
+        run: sh tools/test-contract-names.sh
 
       - name: EV code on the JVM (preconditioning, log rows, capacity scaling)
         run: sh ev/gpm-ev/test/run.sh

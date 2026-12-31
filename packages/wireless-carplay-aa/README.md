@@ -29,7 +29,8 @@ Everything comes from this repository. To add a car or change an app, see `patch
 GPM and the navigation app read system properties `persist.eg.<name>`, each on only at `1`
 (read again within seconds, except `aa_hevc`, read as GPM starts). An empty marker file next to
 `NEMESIS.data` on the install drive turns one on; installing again without it, or an uninstall,
-turns off what the marker turned on. A switch set another way (`setprop`, as root) is left alone.
+turns off what the marker turned on. A later install leaves a switch set another way (`setprop`
+as root, or `bin/ctl.sh` below) as it is; an uninstall removes the switches `bin/ctl.sh` takes.
 
 | Marker | Switch | What |
 |---|---|---|
@@ -45,3 +46,27 @@ Without a marker, set by hand: `side_roads` (where the 3D view's other roads com
 while unset; `lanes`; `both`; `off`), `aa_dpi` (Android Auto's screen density, 100-320),
 `detailed_logs` (names in the logs) and `aa_hevc` (H.265 video offered to the phone, once a test at
 GPM's start finds a library and a decoder that take it; otherwise H.264 as before).
+
+### The settings page, and `bin/ctl.sh`
+
+NEMESIS Manager 1.18.0 and later shows these switches on the package's page (`NEMESIS.data`,
+`[settings]` and `[setting.N]`). `scripts/settings-read.sh` and `scripts/settings-changed.sh` pass
+them to `bin/ctl.sh`, so the properties stay the only copy that counts.
+
+`bin/ctl.sh`, run as root, reads and sets the switches above, and `aa_ev` and `carplay_ev` (Android
+Auto's EV features and CarPlay EV routing, each on while unset, read at the next install or update).
+Any other settings app can use it the same way:
+
+```
+nemesis root -c "sh '/data/nemesis/apps/wireless.carplay.aa/bin/ctl.sh' get"
+nemesis root -c "sh '/data/nemesis/apps/wireless.carplay.aa/bin/ctl.sh' set 'ar_hud' '1'"
+```
+
+- `get` prints `name=value` lines: each switch as GPM and the navigation app see it (`aa_dpi=240`
+  for the car's own).
+- `set` takes 0 or 1; `aa_dpi` 100-320, or `default` for the car's own (stored as 240, which GPM
+  doesn't override); `side_roads` `off`, `lanes`, `map` or `both`. A switch set this way is the
+  owner's: a later install without its marker leaves it as it is. A refused `set` prints
+  `error=<reason>` and exits 1.
+
+An uninstall removes these switches (also ones set with `setprop`); an update keeps them.

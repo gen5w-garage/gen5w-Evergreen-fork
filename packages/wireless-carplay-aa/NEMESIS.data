@@ -51,3 +51,123 @@ kind=sh
 path=svc/tbt-trace.sh
 uid=root
 mode=restart
+
+# the package's page in NEMESIS Manager (1.18.0 and later; earlier versions skip it): the switches of
+# scripts/contract.sh, read and set through bin/ctl.sh
+[settings]
+read=scripts/settings-read.sh
+changed=scripts/settings-changed.sh
+
+[setting.0]
+type=heading
+title=Directions on the cluster and HUD
+
+[setting.1]
+key=ar_hud
+type=checkbox
+title=Car-Style Turn Arrows
+default=0
+
+[setting.2]
+key=side_roads
+type=choice
+title=Side roads on the turn arrow
+choices=off:Off|lanes:From Android Auto's lanes|map:From the car's map|both:Both
+default=map
+show-if=ar_hud=1
+
+[setting.3]
+key=aa_lanes
+type=checkbox
+title=Google's Lane Arrows
+summary=The phone's lanes on the cluster: an arrow for each lane, lit or grey, with the distance beside them.
+default=0
+
+[setting.4]
+key=car_lanes
+type=checkbox
+title=Car's Lane Arrows
+summary=The car navigation's own lane arrows when they match Google's route.
+default=0
+
+[setting.5]
+type=heading
+title=Android Auto
+
+[setting.6]
+key=aa_dpi
+type=slider
+title=Text and Icon Size
+summary=Higher is larger. 240 is the car's own.
+min=100
+max=320
+default=240
+unit=dpi
+applies=connect
+
+[setting.7]
+key=aa_resume
+type=checkbox
+title=Resume Music After a Dropped Connection
+summary=If Android Auto drops while music plays and reconnects within 2 minutes, Play is pressed once. Not after the car was turned off.
+default=0
+
+[setting.8]
+key=night_hold
+type=checkbox
+title=Steady Day and Night
+summary=Keeps the day colors through tunnels, underpasses and shade.
+default=0
+
+[setting.9]
+key=aa_link
+type=checkbox
+title=Fewer Dropped Connections
+summary=Waits longer for a slow phone before ending the session, and tries again sooner after a wireless error.
+default=0
+
+[setting.10]
+key=aa_hevc
+type=checkbox
+title=H.265 video
+summary=Counts from the next restart of the head unit.
+default=0
+
+[setting.11]
+type=heading
+title=Electric cars
+
+[setting.12]
+key=aa_ev
+type=checkbox
+title=EV features in Android Auto
+summary=Counts from the next install or update of this package.
+default=1
+
+[setting.13]
+key=carplay_ev
+type=checkbox
+title=EV routing in CarPlay
+summary=Counts from the next install or update of this package.
+default=1
+
+[setting.14]
+key=logs
+type=page
+title=Diagnostic Logs
+
+[setting.15]
+key=tbt_log
+type=checkbox
+title=Directions Log
+page=logs
+summary=Records the directions Android Auto and the car navigation give, with their lanes.
+default=0
+
+[setting.16]
+key=detailed_logs
+type=checkbox
+title=Include Street Names
+page=logs
+summary=Street, crossroad and destination names stay out of the logs unless this is on.
+default=0
