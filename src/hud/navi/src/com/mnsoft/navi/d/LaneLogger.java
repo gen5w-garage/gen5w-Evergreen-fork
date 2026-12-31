@@ -51,9 +51,11 @@ public class LaneLogger {
         sLastFeedCheckTime = Long.MIN_VALUE / 4;
     }
 
-    // --- What goes to GPM, only while the GPM feature that uses it is on: the tunnel state for day
-    // and night (night_hold). With it off, nothing goes to GPM and no thread is started for it. Checked at
+    // --- What goes to GPM, each only while the GPM feature that uses it is on: the trap frames
+    // for the 3D view's distance bar (ar_hud), the tunnel state for day and night (night_hold). With
+    // them off, nothing goes to GPM and no thread is started for it. Checked at
     // most every 2 s.
+    private static volatile boolean sBarFeedCache = false;
     private static volatile boolean sNightFeedCache = false;
     private static volatile long sLastFeedCheckTime = Long.MIN_VALUE / 4;
 
@@ -61,7 +63,14 @@ public class LaneLogger {
         long now = SystemClock.uptimeMillis();
         if (now - sLastFeedCheckTime <= 2000 && now >= sLastFeedCheckTime) return;
         sLastFeedCheckTime = now;
+        sBarFeedCache = switchOn("ar_hud");
         sNightFeedCache = switchOn("night_hold");
+    }
+
+    /** ar_hud: the trap frames go to GPM. */
+    static boolean isBarFeedEnabled() {
+        refreshFeedSwitches();
+        return sBarFeedCache;
     }
 
     /** night_hold: the tunnel state goes to GPM. */
@@ -146,10 +155,17 @@ public class LaneLogger {
         if (sTunnelState == 1 && now - sTunnelSent >= TUNNEL_REPEAT_MS && isTunnelFeedEnabled()) {
             dispatchCarLanesItem(ctx, new CarLanesItem("tunnel", null, new int[]{1}, now), now);
         }
+        int[] last = sLastTrap;
+        if (last != null && now - sLastTrapSent >= TRAP_REPEAT_MS && projectionRouteNow() && isBarFeedEnabled()) {
+            dispatchCarLanesItem(ctx, new CarLanesItem("trap", null, last, now), now);
+        }
     }
 
     private static void dispatchCarLanesItem(Context ctx, CarLanesItem item, long now) {
-        if ("tunnel".equals(item.kind)) {
+        if ("trap".equals(item.kind)) {
+            sLastTrapSent = now;
+            sTrapSendCount++;
+        } else if ("tunnel".equals(item.kind)) {
             sTunnelSent = now;
             sTunnelSendCount++;
         }
@@ -159,7 +175,9 @@ public class LaneLogger {
         Intent intent = new Intent("com.evergreen.CAR_LANES");
         intent.setPackage("com.google.android.projection.sink");
         intent.putExtra("kind", item.kind);
-        if ("tunnel".equals(item.kind) && item.dist != null) {
+        if ("trap".equals(item.kind) && item.dist != null) {
+            intent.putExtra("trap", item.dist);
+        } else if ("tunnel".equals(item.kind) && item.dist != null) {
             intent.putExtra("tunnel", item.dist);
         }
         intent.putExtra("up", item.up);
@@ -201,6 +219,23 @@ public class LaneLogger {
         sCarLanesQueue.clear();
     }
 
+    // --- The car's trap frames (speed limit, cameras), for GPM to send back with its distance bar ---
+    private static volatile int[] sLastTrap = null;
+    private static volatile long sLastTrapSent = 0;
+    private static volatile int sTrapSendCount = 0;
+    /** While a projected route runs, the latest trap frame is repeated this often, so GPM always has a current one. */
+    static final long TRAP_REPEAT_MS = 5000;
+
+    public static void setLastTrapForTest(int[] trap, long lastSentMs) {
+        sLastTrap = trap;
+        sLastTrapSent = lastSentMs;
+        sTrapSendCount = 0;
+    }
+
+    public static int getTrapSendCountForTest() {
+        return sTrapSendCount;
+    }
+
     public static void processCarLanesDistForTest(int[] dist, long now) {
         processCarLanesStep(null, new CarLanesItem("dist", null, dist, now), now);
     }
@@ -223,7 +258,8 @@ public class LaneLogger {
     static final long COMPASS_RESEND_MS = 1000;
 
     /**
-     * sendClusterData's frames, at its start: the compass kept (above), the route's end noticed.
+     * sendClusterData's frames, at its start: the compass kept (above), the route's end noticed. With
+     * ar_hud, the trap frame (type 1, its int array) goes to GPM as well.
      */
     public static void noteClusterData(int type, int[] ints) {
         try {
@@ -237,7 +273,18 @@ public class LaneLogger {
                 int[] c = new int[ints.length];
                 System.arraycopy(ints, 0, c, 0, ints.length);
                 sLastCompass = c;
+                return;
             }
+            if (!isBarFeedEnabled()) {
+                sLastTrap = null;
+                return;
+            }
+            if (type != 1 || ints == null || ints.length < 22) return;
+            int[] copy = new int[ints.length];
+            System.arraycopy(ints, 0, copy, 0, ints.length);
+            sLastTrap = copy;
+            ensureCarLanesSender();
+            sCarLanesQueue.offer(new CarLanesItem("trap", null, copy, SystemClock.uptimeMillis()));
         } catch (Throwable t) {
             // Never throw
         }

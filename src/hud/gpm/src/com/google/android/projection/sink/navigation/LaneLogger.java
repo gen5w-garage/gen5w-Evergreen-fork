@@ -2,6 +2,8 @@ package com.google.android.projection.sink.navigation;
 
 import java.io.File;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -9,12 +11,15 @@ import android.content.IntentFilter;
 import android.os.Handler;
 import android.os.SystemClock;
 import android.util.Log;
+import com.hkmc.cluster.NavigationCluster;
 
 public class LaneLogger {
     private static final String TAG = "Leafia";
     // Each switch is the property persist.eg.<name>, on when 1.
     private static volatile Method sPropGet = null;
     private static volatile boolean sPropLogged = false;
+    private static final String PKG = "com.google.android.projection.sink";
+    private static final char[] HEX_CHARS = "0123456789abcdef".toCharArray();
 
     private static volatile BroadcastReceiver sCarLanesReceiver = null;
     private static volatile Context sAppContext = null;
@@ -59,6 +64,18 @@ public class LaneLogger {
         return "1".equals(prop("persist.eg." + name));
     }
 
+    /** <GPM's files folder>/evergreen (read-only path resolution without creating directories). */
+    static File appEvergreenDir() {
+        File files = null;
+        try {
+            Context c = sAppContext;
+            if (c == null) c = currentApplication();
+            if (c != null) files = c.getFilesDir();
+        } catch (Throwable t) {}
+        if (files == null) files = new File("/data/data/" + PKG + "/files");
+        return new File(files, "evergreen");
+    }
+
     private static Context currentApplication() {
         try {
             return (Context) Class.forName("android.app.ActivityThread").getMethod("currentApplication").invoke(null);
@@ -70,6 +87,18 @@ public class LaneLogger {
     // Testing hooks
     public static void resetSwitchCachesForTest() {
         sLastNightHoldCheckTime = Long.MIN_VALUE / 4;
+    }
+
+    public static String bytesToHex(byte[] bytes, int start, int length) {
+        if (bytes == null || start >= bytes.length) return "";
+        int end = Math.min(start + length, bytes.length);
+        char[] hex = new char[(end - start) * 2];
+        for (int i = start; i < end; i++) {
+            int v = bytes[i] & 0xFF;
+            hex[(i - start) * 2] = HEX_CHARS[v >>> 4];
+            hex[(i - start) * 2 + 1] = HEX_CHARS[v & 0x0F];
+        }
+        return new String(hex);
     }
 
     public static byte[] hexToBytes(String s) {
@@ -107,6 +136,66 @@ public class LaneLogger {
         return i;
     }
 
+    /**
+     * The keys of the dump's destinations (field 2, each with its address in field 1), in order: a
+     * hash of the address's bytes (never 0), 0 when an entry has none. Only whole entries count (a dump
+     * can be cut short); the addresses are not kept.
+     */
+    static int[] destinationKeys(byte[] data) {
+        List<Integer> keys = new ArrayList<Integer>();
+        int idx = 0;
+        while (idx < data.length) {
+            int tag = readVarint(data, idx);
+            idx = skipVarint(data, idx);
+            int fn = tag >>> 3, wt = tag & 7;
+            if (wt == 0) {
+                idx = skipVarint(data, idx);
+            } else if (wt == 2) {
+                int len = readVarint(data, idx);
+                idx = skipVarint(data, idx);
+                if (len < 0 || len > data.length - idx) break;
+                if (fn == 2) {
+                    int key = 0, d = idx, end = idx + len;
+                    while (d < end) {
+                        int dtag = readVarint(data, d);
+                        d = skipVarint(data, d);
+                        int dwt = dtag & 7;
+                        if (dwt == 0) {
+                            d = skipVarint(data, d);
+                        } else if (dwt == 2) {
+                            int dlen = readVarint(data, d);
+                            d = skipVarint(data, d);
+                            if (dlen < 0 || dlen > end - d) break;
+                            if ((dtag >>> 3) == 1) {
+                                key = 1;
+                                for (int i = d; i < d + dlen; i++) key = 31 * key + data[i];
+                                if (key == 0) key = 1;
+                            }
+                            d += dlen;
+                        } else if (dwt == 1) {
+                            d += 8;
+                        } else if (dwt == 5) {
+                            d += 4;
+                        } else {
+                            break;
+                        }
+                    }
+                    keys.add(key);
+                }
+                idx += len;
+            } else if (wt == 1) {
+                idx += 8;
+            } else if (wt == 5) {
+                idx += 4;
+            } else {
+                break;
+            }
+        }
+        int[] out = new int[keys.size()];
+        for (int i = 0; i < out.length; i++) out[i] = keys.get(i);
+        return out;
+    }
+
     // --- S Blob parsing (Event 33) ---
     public static void onNavDump(String navdump) {
         try {
@@ -119,6 +208,13 @@ public class LaneLogger {
             String hexStr = navdump.substring(secondSpace + 1).trim();
             byte[] data = hexToBytes(hexStr);
             if (data == null || data.length == 0) return;
+            try {
+                // a long message arrives cut: fewer bytes than its length says
+                int declared = Integer.parseInt(navdump.substring(firstSpace + 1, secondSpace));
+                TurnFormat.onDestinationKeys(destinationKeys(data), data.length < declared);
+            } catch (Throwable t) {
+                // the stop flag keeps its "1"
+            }
 
             // Find field 1 (Step)
             int idx = 0;
@@ -151,10 +247,10 @@ public class LaneLogger {
 
             if (stepStart < 0 || stepLen <= 0) return;
 
-            // Inside Step, scan for field 1 (the maneuver)
             idx = stepStart;
             int stepEnd = Math.min(stepStart + stepLen, data.length);
             int mType = -1, mExit = -1, mAngle = -1;
+            String stepRoad = null, stepCue = null;
 
             while (idx < stepEnd) {
                 int tag = readVarint(data, idx);
@@ -191,6 +287,12 @@ public class LaneLogger {
                                 break;
                             }
                         }
+                    } else if (fn == 2 && stepRoad == null) {
+                        // The road: 1 its name
+                        stepRoad = firstString(data, idx, Math.min(idx + len, stepEnd));
+                    } else if (fn == 4 && stepCue == null) {
+                        // The cue: 1 its lines (the instruction is the first)
+                        stepCue = firstString(data, idx, Math.min(idx + len, stepEnd));
                     }
                     idx += len;
                 } else if (wt == 1) {
@@ -202,10 +304,43 @@ public class LaneLogger {
                 }
             }
 
+            TurnFormat.onStepText(stepRoad, stepCue);
             TurnFormat.onRawManeuver(mType, mExit, mAngle);
         } catch (Throwable t) {
             // Never throw
         }
+    }
+
+    /** A message's first field 1 as UTF-8 text, between start and end of data; null without one. */
+    static String firstString(byte[] data, int start, int end) {
+        int i = start;
+        while (i < end) {
+            int tag = readVarint(data, i);
+            i = skipVarint(data, i);
+            int fn = tag >>> 3, wt = tag & 7;
+            if (wt == 0) {
+                i = skipVarint(data, i);
+            } else if (wt == 2) {
+                int len = readVarint(data, i);
+                i = skipVarint(data, i);
+                if (len < 0 || i + len > end) return null;
+                if (fn == 1) {
+                    try {
+                        return new String(data, i, len, "UTF-8");
+                    } catch (java.io.UnsupportedEncodingException e) {
+                        return null;
+                    }
+                }
+                i += len;
+            } else if (wt == 1) {
+                i += 8;
+            } else if (wt == 5) {
+                i += 4;
+            } else {
+                return null;
+            }
+        }
+        return null;
     }
 
     /** GPM's night mode as the car last set it (setNightMode): 1 night, 0 day, -1 not set yet. */
@@ -213,6 +348,45 @@ public class LaneLogger {
 
     /** For tests: the night mode the car last set (1 night, 0 day, -1 not set). */
     public static void setNightForTest(int night) { sNight = night; }
+
+    private static final Object HUD_LOCK = new Object();
+
+    /** The end of guidance (releaseGuidance, on GPM's callback thread). */
+    public static void resetLaneDedupe() {
+        try {
+            sLastHudUnit = -1;
+            sLastHudTenths = -1;
+            sLastHudInt = -1;
+        } catch (Throwable t) {}
+    }
+
+    private static volatile int sLastHudUnit = -1;
+    private static volatile int sLastHudTenths = -1;
+    private static volatile int sLastHudInt = -1;
+
+    /** Sends the HUD distance (updateTBTSubInfo2C) when its displayed int/tenths/unit change. */
+    public static void sendHudDistIfChanged(NavigationCluster cluster, float dist, int unit) {
+        try {
+            if (cluster == null || dist < 0.0f || unit < 0 || unit > 4) return;
+            int intPart = Math.min(0xfff, (int) dist);
+            int tenths = 0;
+            if (unit == 1 || unit == 2) {
+                tenths = Math.round((dist - (float) intPart) * 10.0f);
+                if (tenths < 0) tenths = 0;
+                if (tenths > 9) tenths = 9;
+            }
+            if (unit != sLastHudUnit || tenths != sLastHudTenths || intPart != sLastHudInt) {
+                synchronized (HUD_LOCK) {
+                    if (unit == sLastHudUnit && tenths == sLastHudTenths && intPart == sLastHudInt) return;
+                    sLastHudUnit = unit;
+                    sLastHudTenths = tenths;
+                    sLastHudInt = intPart;
+                }
+                logClusterTbtSubInfo2C(unit, tenths, intPart, 0, 0, 0, 0, 0, 0);
+                cluster.updateTBTSubInfo2C(unit, tenths, intPart, 0, 0, 0, 0, 0, 0);
+            }
+        } catch (Throwable t) {}
+    }
 
     // --- Car Lanes Receiver ---
     public static class CarLanesReceiver extends BroadcastReceiver {
@@ -223,8 +397,14 @@ public class LaneLogger {
                 String action = intent.getAction();
                 if (!"com.evergreen.CAR_LANES".equals(action)) return;
                 String kind = intent.getStringExtra("kind");
+                long up = intent.getLongExtra("up", 0);
                 long now = SystemClock.uptimeMillis();
-                if ("tunnel".equals(kind)) {
+                if ("trap".equals(kind)) {
+                    int[] trap = intent.getIntArrayExtra("trap");
+                    if (trap != null) {
+                        TurnFormat.onCarTrap(trap, up);
+                    }
+                } else if ("tunnel".equals(kind)) {
                     int[] tunnel = intent.getIntArrayExtra("tunnel");
                     if (tunnel != null && tunnel.length >= 1) {
                         onTunnelState(tunnel[0] == 1, now);
@@ -259,6 +439,17 @@ public class LaneLogger {
         } finally {
             sCarLanesReceiver = null;
         }
+    }
+
+    /** GPM's own HUD distance as it sends it: sendHudDistIfChanged then sends only a different one. */
+    public static void logClusterTbtSubInfo2C(int d1, int t1, int u1, int d2, int t2, int u2, int d3, int t3, int u3) {
+        try {
+            synchronized (HUD_LOCK) {
+                sLastHudUnit = d1;
+                sLastHudTenths = t1;
+                sLastHudInt = u1;
+            }
+        } catch (Throwable t) {}
     }
 
     // --- Day/night for the phone, kept to the cluster's ---

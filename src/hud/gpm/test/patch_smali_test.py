@@ -7,7 +7,9 @@ code is kept here.
     python3 src/hud/gpm/test/patch_smali_test.py
 """
 
+import contextlib
 import importlib.util
+import io
 import re
 import shutil
 import sys
@@ -506,7 +508,7 @@ def test_hud_list_ahead():
     e = found[0]
     insns = [l.strip() for l in e.new.splitlines() if l.strip() and not l.strip().startswith("#")]
     regs = {written(i) for i in insns} - {None}
-    check("v1" not in regs, f"turns-ahead edit: never writes v1, the current turn type (writes {sorted(regs)})")
+    check("v1" not in regs, f"turns-ahead edit: never writes v1, the current turn type from hudType (writes {sorted(regs)})")
     check(regs <= {"v5", "v6", "v7"},
           f"turns-ahead edit: writes only the angle (v5), a scratch index (v6) and the exit (v7) (writes {sorted(regs)})")
     check(insns[-1].startswith("invoke-direct {p0, v3, v4, v5, v7}") and insns[-1].endswith("aheadType(IIII)I"),
@@ -549,6 +551,41 @@ def test_cluster_ahead_exit():
           and "invoke-static {v0, v8, v9}" in direction[0].new,
           "sendClusterAhead: the card's direction from aheadDirection(event, angle, exit)")
     print("PASS: the turns-ahead rows get their own exit number, the card its direction from TurnFormat.")
+
+
+VEHICLE_SPEED_LISTENER = "com/google/android/projection/sink/b/i.smali"
+CAR_SPEED_FMT = "Lcom/google/android/projection/sink/navigation/TurnFormat;->onVehicleSpeed(IZ)V"
+
+
+def test_vehicle_speed():
+    e = hook(VEHICLE_SPEED_LISTENER, CAR_SPEED_FMT)
+    body = """\
+    invoke-static {p1}, Lcom/google/android/projection/sink/d/d;->ao(I)Z
+
+    move-result v0
+
+    if-eqz v0, :cond_c
+
+    iget-object v0, p0, Lcom/google/android/projection/sink/b/i;->gW:Lcom/google/android/projection/sink/b/l;
+
+    int-to-double v1, p1
+
+    invoke-static {v0, v1, v2}, Lcom/google/android/projection/sink/b/l;->a(Lcom/google/android/projection/sink/b/l;D)D
+
+    :cond_c
+"""
+    base = method(e.method, body)
+    out = apply(VEHICLE_SPEED_LISTENER, base)
+    check(out is not None, "onVehicleSpeedChanged: stock shape is found")
+    lines = [l.strip() for l in out.splitlines() if l.strip()]
+    i = lines.index("move-result v0")
+    check(lines[i + 1:i + 3] == [
+        "invoke-static {p1, v0}, " + CAR_SPEED_FMT,
+        "if-eqz v0, :cond_c",
+    ], "onVehicleSpeedChanged: records car speed right after ao(p1) before branching on v0")
+    refused(VEHICLE_SPEED_LISTENER, method(e.method, body.replace("move-result v0", "move-result v1")),
+            "onVehicleSpeedChanged: validity register changed")
+    print("PASS: onVehicleSpeedChanged forwards raw car speed and validity.")
 
 
 def test_sideless_fork():
@@ -633,12 +670,18 @@ def test_ontrip_no_estpoint_and_road_name():
     check(not writers, f"no edit writes mEstPoint: GPM's onNextTurn(32) sets it, onStatus resets it ({writers})")
     refused(TBT_MANAGER, base_trip.replace("0x800", "0x400"), "onTrip bit mask differs", trip_edits)
 
+    road_edits = [e for e in EDITS.get(TBT_MANAGER, [])
+                  if e.method == ".method public onNextTurn(Ljava/lang/String;IIII)V"
+                  and e.old is not None and "mRoad:Ljava/lang/String;" in e.old]
+    check(len(road_edits) == 1, f"onNextTurn: one edit formatting mRoad (found {len(road_edits)})")
+    check("TurnFormat;->formatRoadName(Ljava/lang/String;III)Ljava/lang/String;" in road_edits[0].new,
+          "onNextTurn: formats mRoad with TurnFormat.formatRoadName")
     turn_edits = [e for e in EDITS.get(TBT_MANAGER, [])
                   if e.method == ".method public onNextTurn(Ljava/lang/String;IIII)V"
                   and e.old is not None and "const/16 v0, 0x20" in e.old]
     check(len(turn_edits) == 1 and "TurnFormat;->onNextTurn(IIII)V" in turn_edits[0].new,
           "onNextTurn: forwards all 4 turn args (incl. turnNumber/estPoint) to TurnFormat.onNextTurn")
-    print("PASS: onTrip preserves mEstPoint from onNextTurn(32).")
+    print("PASS: onTrip preserves mEstPoint from onNextTurn(32) and onNextTurn formats mRoad.")
 
 
 FLAG_METHOD = ".method private setDestinationDisplayType()V"
@@ -672,7 +715,7 @@ def flag_by_side(text):
 
 def test_waypoint_flag_sides():
     edits = [e for e in EDITS.get(TBT_MANAGER, []) if e.method == FLAG_METHOD]
-    check(len(edits) == 2, f"setDestinationDisplayType: two edits, the right side's and the left's (found {len(edits)})")
+    check(len(edits) == 3, f"setDestinationDisplayType: three edits, the right side's, the left's and the stop flag (found {len(edits)})")
     mgr = "Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;"
     # Built around the edits' own anchors: the waypoint block's right and left checks, its centre
     # flag, then the destination block.
@@ -734,15 +777,40 @@ def test_waypoint_flag_sides():
     check(got == {("waypoint", "RIGHT"): 0x74, ("waypoint", "LEFT"): 0x75,
                   ("destination", "RIGHT"): 0x71, ("destination", "LEFT"): 0x72},
           f"setDestinationDisplayType: a stop on the right is 116, on the left 117; destinations unchanged ({got})")
-    changed = [(x.strip(), y.strip()) for _, x, y in changed_lines(base, out)]
+    flag_call = ("    invoke-static {v0}, Lcom/google/android/projection/sink/navigation/TurnFormat;->stopFlag(I)I\n\n"
+                 "    move-result v0\n\n")
+    check(out.count(flag_call + f"    iput v0, p0, {mgr}->mDisplayType:I") == 1 and out.count("stopFlag") == 1,
+          "setDestinationDisplayType: every flag goes through TurnFormat.stopFlag once, just before it is stored")
+    changed = [(x.strip(), y.strip()) for _, x, y in changed_lines(base, out.replace(flag_call, ""))]
     check(changed == [("const/16 v0, 0x75", "const/16 v0, 0x74"), ("const/16 v0, 0x74", "const/16 v0, 0x75")],
           f"setDestinationDisplayType: only the two waypoint constants change ({changed})")
     refused(TBT_MANAGER, base.replace(":cond_1f", ":cond_20"), "setDestinationDisplayType has another branch shape", edits)
     refused(TBT_MANAGER, base.replace("const/16 v0, 0x74", "const/16 v0, 0x76"),
             "setDestinationDisplayType's waypoint constants differ", edits)
-    print("PASS: setDestinationDisplayType: a stop on the right is 116, on the left 117 (the car's table).")
+    print("PASS: setDestinationDisplayType: a stop on the right is 116, on the left 117 (the car's table); the second stop's flag from TurnFormat.stopFlag.")
 
 
+def test_frame_from_turnformat():
+    # updateTBTInfo sends TurnFormat's frame: every register of the cluster call from its getters,
+    # the combined side street (v6) included, so the probe's can reach the cluster
+    edits = [e for e in EDITS.get(TBT_MANAGER, []) if e.method == ".method private updateTBTInfo()V"
+             and e.old is not None and "updateTBTInfo(IIFFIIIII)V" in e.old]
+    check(len(edits) == 1, f"updateTBTInfo: one edit replacing the cluster call (found {len(edits)})")
+    lines = [l.strip() for l in edits[0].new.splitlines() if l.strip()]
+    send = lines.index("invoke-static/range {v0 .. v9}, Lcom/google/android/projection/sink/navigation/TurnFormat;"
+                       "->sendTBT(Lcom/hkmc/cluster/NavigationCluster;IIFFIIIII)V")
+    got = {}
+    for a, b in zip(lines[:send], lines[1:send]):
+        m = re.match(r"invoke-static \{\}, Lcom/google/android/projection/sink/navigation/TurnFormat;->(getTbt\w+)\(\)[IF]$", a)
+        if m and b.startswith("move-result v"):
+            got[m.group(1)] = b.split()[-1]
+    want = {"getTbtDisplayType": "v1", "getTbtSideStreet": "v2", "getTbtDirection": "v3", "getTbtDistance": "v4",
+            "getTbtCombi": "v6", "getTbtScale": "v7", "getTbtBar": "v8", "getTbtBarErr": "v9"}
+    check(got == want, f"updateTBTInfo: the frame's registers from TurnFormat's getters ({got})")
+    print("PASS: updateTBTInfo sends TurnFormat's frame, the combined side street included.")
+
+
+HANDLER = "com/google/android/projection/sink/navigation/a.smali"
 MGR = "Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;"
 
 
@@ -763,6 +831,28 @@ def test_destination_reached():
     i = b.index("invoke-direct {p0}, " + MGR + "->setDestinationDisplayType()V")
     check(b[i - 1] == "if-ne p1, v0, :cond_not_destination" and b[i + 1:i + 3] == ["return-void", ":cond_not_destination"]
           and "->DESTINATION:" in b[i - 4], "setTurnDisplayType: a DESTINATION turn goes to setDestinationDisplayType first")
+    h = EDITS[HANDLER]
+    check(len(h) == 1, f"handleMessage: one edit (found {len(h)})")
+    sig = ".method public final handleMessage(Landroid/os/Message;)V"
+    # The anchor, then the base's own calls (made up here from GPM's accessor names)
+    body = h[0].old + f"""
+    invoke-static {{v0}}, {MGR}->access$1200({MGR})V
+
+    goto/16 :goto_b
+"""
+    out = apply(HANDLER, method(sig, body), h)
+    b = insns(out)
+    calls = [l.split("->")[1] for l in b if l.startswith("invoke-")]
+    check(calls == ["isArHudEnabled()Z", "access$200(" + MGR + ")Ljava/lang/String;", "access$600(" + MGR + "Ljava/lang/String;)V",
+                    "access$1200(" + MGR + ")V"],
+          f"handleMessage 6: with ar_hud the street line, then the base's calls ({calls})")
+    k = b.index("if-eqz v1, :cond_arrival_road")
+    check(b[k + 1:k + 5] == ["invoke-static {v0}, " + MGR + "->access$200(" + MGR + ")Ljava/lang/String;", "move-result-object v1",
+                             "invoke-static {v0, v1}, " + MGR + "->access$600(" + MGR + "Ljava/lang/String;)V", ":cond_arrival_road"]
+          and b[k + 5] == "invoke-static {v0}, " + MGR + "->access$1200(" + MGR + ")V",
+          "handleMessage 6: ar_hud off skips only the street line; v0 (the manager) is left for the base's call")
+    check(not any("updateTBTTrapInfo" in l for l in b), "handleMessage 6: nothing else added")
+    refused(HANDLER, method(sig, body.replace(":pswitch_bc", ":pswitch_bd")), "the arrival case has another label", h)
     print("PASS: the arrival message and a DESTINATION turn reach setDestinationDisplayType.")
 
 
@@ -787,6 +877,127 @@ def test_roundabout_dispatch():
           any("TurnFormat;->formatRoundabout(III)I" in l for l in ours), "the rest go to TurnFormat")
     refused(TBT_MANAGER, base.replace("0x60", "0x61"), "the base roundabout method differs", e)
     print("PASS: roundabouts: TurnFormat for an entry and exit with its angle or with neither; the base method for the rest.")
+
+
+NAME_PROBE = "Lcom/google/android/projection/sink/navigation/NameProbe;->"
+
+
+def test_name_probe_hooks():
+    """The road name (cluster and HUD list) and the destination name go through NameProbe:
+    each hook takes the name's own register and
+    puts the result back in it before the name is used."""
+    road_sig = ".method private updateTPCrossroadName(Ljava/lang/String;)V"
+    dest_sig = ".method private updateTPFlexibleDestinationName(Ljava/lang/String;)V"
+    for call, sig in (("road(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;", road_sig),
+                      ("dest(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;", dest_sig)):
+        found = [e for e in EDITS[TBT_MANAGER] if NAME_PROBE + call in e.new and e.method == sig]
+        check(len(found) == 1, f"{sig}: one edit calls NameProbe.{call}")
+        e = found[0]
+        body = "    .registers 4\n\n    new-instance v0, Lcom/hkmc/cluster/NavigationCluster$CrossroadName;\n"
+        out = apply(TBT_MANAGER, f"{sig}\n{body}\n    return-void\n.end method\n", [e])
+        check(out is not None, f"{sig}: the stock shape is found")
+        lines = [l.strip() for l in out.splitlines() if l.strip()]
+        check(lines[1] == ".registers 4" and lines[2] == "invoke-static {p0, p1}, " + NAME_PROBE + call
+              and lines[3] == "move-result-object p1" and lines[4].startswith("new-instance v0"),
+              f"{sig}: first thing in the method, the name (p1) replaced by what NameProbe gives")
+        refused(TBT_MANAGER, f"{sig}\n    .registers 5\n\n    return-void\n.end method\n",
+                f"{sig}: the registers differ", [e])
+
+    send = ".method private sendDestName()V"
+    found = [e for e in EDITS[TBT_MANAGER] if e.method == send and NAME_PROBE in e.new]
+    check(len(found) == 1, "sendDestName: one edit calls NameProbe")
+    e = found[0]
+    lead = "    iget-object v0, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mDestName:Ljava/lang/String;\n\n"
+    out = apply(TBT_MANAGER, method(send, lead + e.old), [e])
+    check(out is not None, "sendDestName: the stock shape is found")
+    lines = [l.strip() for l in out.splitlines() if l.strip()]
+    i = lines.index("invoke-static {p0, v0}, " + NAME_PROBE + "dest(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;")
+    check(lines[i + 1] == "move-result-object v0" and lines[i + 2].startswith("iput-object v0, v2, Lcom/hkmc/cluster/NavigationCluster$DestinationName;->name:"),
+          "sendDestName: mDestName (v0) through NameProbe just before it goes into the DestinationName")
+    refused(TBT_MANAGER, method(send, e.old.replace("iput-object v0, v2", "iput-object v1, v2")),
+            "sendDestName: the name is in another register", [e])
+
+    hud = ".method private sendHudList()V"
+    found = [e for e in EDITS[TBT_MANAGER] if e.method == hud and NAME_PROBE in e.new]
+    check(len(found) == 1, "sendHudList: one edit calls NameProbe")
+    e = found[0]
+    tail = "    iget v4, p0, Lcom/google/android/projection/sink/navigation/GpmNaviTBTManager;->mHudType:I\n"
+    out = apply(TBT_MANAGER, method(hud, e.old + tail), [e])
+    check(out is not None, "sendHudList: the stock shape is found")
+    lines = [l.strip() for l in out.splitlines() if l.strip()]
+    i = lines.index(":cond_36")
+    check(lines[i - 3].endswith("->mRoad:Ljava/lang/String;") and lines[i - 3].startswith("iget-object v3,")
+          and lines[i + 1] == "invoke-static {v3}, " + NAME_PROBE + "hud(Ljava/lang/String;)Ljava/lang/String;"
+          and lines[i + 2] == "move-result-object v3" and lines[i + 3].startswith("iget v4, p0"),
+          "sendHudList: mRoad (v3, never null there) through NameProbe before the frame is built from it")
+    refused(TBT_MANAGER, method(hud, e.old.replace("->mRoad:", "->mDestName:") + tail),
+            "sendHudList: v3 is not the road name", [e])
+    print("PASS: the road and destination names go through NameProbe, each in its own register.")
+
+
+NAME_LINES = "Lcom/google/android/projection/sink/navigation/NameLines;->atMostTwo(Ljava/lang/String;)Ljava/lang/String;"
+TURN_NAME = "iput-object v13, v12, Lcom/hkmc/cluster/NavigationCluster$TurnList;->name:Ljava/lang/String;"
+
+
+def test_name_lines():
+    """The turn list's names go through NameLines just before they go into the row, and the
+    build's census (check_names) finds every name sent to the cluster or the HUD coming out of
+    NameLines or NameProbe's hooks, and their number."""
+    ahead = ".method private sendClusterAhead(I)V"
+    found = [e for e in EDITS[TBT_MANAGER] if e.method == ahead and NAME_LINES in e.new]
+    check(len(found) == 1, "sendClusterAhead: one edit calls NameLines")
+    e = found[0]
+    lead = ("    aget-object v13, v0, v1\n\n    if-nez v13, :cond_5a\n\n    const-string v13, \"\"\n\n    :cond_5a\n")
+    out = apply(TBT_MANAGER, method(ahead, lead + e.old), [e])
+    check(out is not None, "sendClusterAhead: the stock shape is found")
+    lines = [l.strip() for l in out.splitlines() if l.strip()]
+    i = lines.index(":cond_5a")
+    check(lines[i + 1] == "invoke-static {v13}, " + NAME_LINES and lines[i + 2] == "move-result-object v13"
+          and lines[i + 3] == TURN_NAME,
+          "sendClusterAhead: the row's name (v13) through NameLines after the branch joins, just before the row takes it")
+    refused(TBT_MANAGER, method(ahead, lead + e.old.replace("iput-object v13, v12", "iput-object v14, v12")),
+            "sendClusterAhead: the name is in another register", [e])
+
+    root = WORK / "names"
+    cls = root / "com/google/android/projection/sink/navigation"
+    def tree(body, hud=False):
+        if root.exists():
+            shutil.rmtree(root)
+        cls.mkdir(parents=True)
+        sends = "    invoke-virtual {v1, v0}, Lcom/hkmc/cluster/NavigationCluster;->updateTPTurnListNew([B)V\n" if hud else ""
+        (cls / "M.smali").write_text(".class public LM;\n.super Ljava/lang/Object;\n\n"
+                                     ".method private send(Ljava/lang/String;)V\n    .registers 6\n\n" + body + sends
+                                     + "    return-void\n.end method\n")
+    def census(body, hud=False, count=None):
+        tree(body, hud)
+        saved = P.NAME_SENDS
+        P.NAME_SENDS = saved if count is None else count
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                P.check_names(root)
+        except SystemExit:
+            return False
+        finally:
+            P.NAME_SENDS = saved
+        return True
+    guard = lambda reg: f"    invoke-static {{{reg}}}, {NAME_LINES}\n\n    move-result-object {reg}\n\n"
+    road = "    invoke-static {p0, p1}, Lcom/google/android/projection/sink/navigation/NameProbe;->road(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;\n\n    move-result-object p1\n\n"
+    put = lambda reg, field="Lcom/hkmc/cluster/NavigationCluster$CrossroadName;->name": f"    iput-object {reg}, v0, {field}:Ljava/lang/String;\n\n"
+    hud_bytes = '    const-string v5, "UTF-16LE"\n\n    invoke-virtual {v3, v5}, Ljava/lang/String;->getBytes(Ljava/lang/String;)[B\n\n'
+    check(census(road + "    new-instance v0, LX;\n\n" + put("p1"), count=1), "census: a name from NameProbe's hook passes")
+    check(census("    move-object v13, p1\n\n" + guard("v13") + put("v13", "Lcom/hkmc/cluster/NavigationCluster$TurnList;->name"), count=1),
+          "census: a name from NameLines passes")
+    check(census("    iget-object v3, p0, LM;->mRoad:Ljava/lang/String;\n\n" + guard("v3") + hud_bytes, hud=True, count=1),
+          "census: the HUD list's bytes from a guarded name pass")
+    check(not census(put("p1"), count=1), "census: a name straight from the app is refused")
+    check(not census(road + "    move-object p1, p2\n\n" + put("p1"), count=1), "census: a name set again after the guard is refused")
+    check(not census("    iget-object v3, p0, LM;->mRoad:Ljava/lang/String;\n\n" + hud_bytes, hud=True, count=1),
+          "census: the HUD list's bytes from an unguarded name are refused")
+    check(census(put("v2", "Lcom/hkmc/cluster/NavigationCluster$TurnList;->exitNumber"), count=0),
+          "census: the exit number is not a name")
+    check(not census(road + put("p1"), count=2), "census: a count other than NAME_SENDS is refused")
+    shutil.rmtree(root)
+    print("PASS: the turn list's names through NameLines; every name sent is guarded and counted.")
 
 
 def test_base_refs():
@@ -897,11 +1108,15 @@ def main():
         test_hud_list_ahead()
         test_exit_cards_at_start()
         test_cluster_ahead_exit()
+        test_vehicle_speed()
         test_sideless_fork()
         test_ontrip_no_estpoint_and_road_name()
         test_waypoint_flag_sides()
+        test_frame_from_turnformat()
         test_destination_reached()
         test_roundabout_dispatch()
+        test_name_probe_hooks()
+        test_name_lines()
         test_base_refs()
         test_removed_methods()
     finally:

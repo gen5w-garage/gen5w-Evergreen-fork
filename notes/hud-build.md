@@ -1,7 +1,9 @@
 # Android Auto directions on the cluster and HUD: sources and rebuild
 
 The Android Auto turn-by-turn work for the cluster and HUD on the 260903
-GPM and navigation app: the destination
+GPM and navigation app: the car's 3D turn view inside the car's own turn
+window (distance steps, bar, countdown, stop-line distance), the car's own
+flat cards before it (freeway exits, Y forks and keeps), the destination
 symbol on the stop's side, roundabout icons by angle, no spinner fallback,
 turns-ahead icons by angle, day and
 night kept through tunnels and shade. Outside the cluster, in GPM: the custom key's connectivity
@@ -33,10 +35,45 @@ hand from a shell, as root (`setprop persist.eg.<name> 1`).
 
 | Property | What |
 |---|---|
+| `ar_hud` | The car's 3D turn view inside the turn window, the car's own arrows for forks, merges and lane changes, the distance and bar counted down between the phone's updates (every 250 ms). Also, only while it is 1: the destination's street line at arrival; no frame the same as one sent under a second before; the car's speed checked against the phone's (`files/evergreen/car-speed-unit-ok`); the navigation app passes its trap frames (for the view's distance bar) to GPM |
 | `night_hold` | Day and night (the phone's) as the car's screens when its theme follows hours or the sun, else kept through tunnels and shade (below); the navigation app passes its tunnel state to GPM only while it is 1 |
 | `aa_resume` | Music back after a dropped session (below); read once per session |
 | `aa_dpi` | Android Auto's screen density, 100-320; unset, or 240 (the car's own), is no override |
 | `aa_link` | The connection timing: a wireless session's ping timeout 8 s (GPM's 3 s; the session ends when the phone's answer is that late), the next try after a wireless connection error after 1 s (GPM's 3 s), up to 6 video frames waiting for the phone's acknowledgement (GPM's 4). Off, GPM's own values pass through unchanged (`AaLink`). Read as a session starts, and at each error |
+
+Whatever the switches: "Exit N" goes before a roundabout's road name (`Exit 3 · Ramp`, or `Exit 3` alone
+for a blank name), from the approach through Google's separate exit step, as the card is drawn from
+the angle and can be far from the exit taken; not for an entry-only step, an exit number that doesn't
+fit the angle, or a name that already starts with "Exit ".
+
+Whatever the switches: the road name comes first on the cluster's road line. A turn's text is the
+step's instruction; the step block also carries the plain road name. When the road name is in the
+instruction, line 1 is the instruction up to the end of the road name (an exit number before it
+stays) and line 2 what follows (signposts, an address); an instruction without the road name goes
+on line 2 under it, and a blank instruction (some apps' roundabouts) gives the road name alone,
+after "Exit N". The instruction stays as the app sent it when the road name is blank, when nothing
+follows it, or when line 1 would not fit a cluster line; line 2 too wide is cut with "…" so neither
+line runs past the cluster's (`NameLines.roadFirst`, widths erring wide: a cluster line holds 21 digits, 20 capitals or
+15 W's, and a line 1 too long hides line 2). A roundabout step that would get two lines keeps its instruction. The HUD shows line 1, or
+both joined when they fit (`forHud`).
+
+Whatever the switches: the cluster's road line of one line too wide for line 1 goes out as two lines, so that line 1
+always shows whole (`NameLines.forCluster`, in the road name's hook, after everything above). Line 1 ends at
+` · ` or ` • ` (after an exit's number) when line 2 then fits whole, the later such one. Otherwise at the natural
+break that leaves it longest and still fitting: ` · ` and the other separators (` • `, ` / `, ` - `, ` – `, ` — `),
+dropped as the line break takes their place; a comma, semicolon or colon, which ends line 1; before ` (`; or the end
+of the step's road name when the line is the step's instruction (`TurnFormat.stepRoadIn`). Without one, at the last
+space that fits and is a good one, keeping names together. Line 2 doesn't start with a word of one letter or digit
+(an exit's number, a route's direction), a street type (`STREET_TYPES`: St, Ave, Rd… and their full forms, any case)
+or a name suffix (`NAME_SUFFIXES`: Jr, Sr, II…), each staying with the word before it. A direction (`DIRECTIONS`: N,
+S, E, W, NE…) is a route's or a street's when the word before it has a digit or is a street type ("I-90 W", "St N"),
+else the next name's prefix, which starts line 2 and doesn't end line 1. St and Dr are street types only at a name's
+end (last, or before a direction, a number, punctuation or a lower-case word); before a name they start it (Saint,
+Doctor). "Exit" doesn't end line 1 before its number. Line 1 doesn't end on a small word (`SMALL_WORDS`: to, toward,
+the…, in lower case), which goes to line 2, unless line 1 is small words only and no other space is good. Without a
+good space that fits, or when the good one would have the cluster cut 8 digit widths (`LOT_CUT`, about a long word)
+more of line 2, at the last space that fits; with no space that fits, line 1 is cut with "…" and line 2 is the rest. Line 2 is whatever remains, cut by the cluster if it
+must. A line that fits, or has two lines already, is sent as it is, and the HUD's road name is unchanged.
 
 Whatever the switches: under phone guidance the navigation app mutes its own compass frames (with
 some others), and once the route ends the car sends a compass only when the heading moves on
@@ -44,6 +81,24 @@ by a 22.5° step, so a parked car's cluster would show its loading ring until th
 the latest compass, sent or muted, and the first of its frames after the route ends (it sends one
 about every second) starts a thread that, 1 s after that end, sends it once unless a route has
 started again, then ends.
+
+Two lines at most: the cluster draws a line break as a second line and has room for two, so no
+name goes out with more. Every name GPM sends to the cluster or the HUD (the road name, the HUD
+list's road name, the destination name from both its senders, the turn list's names) comes last
+out of `NameLines.atMostTwo`: a name with one break or none is sent as it is; with more, or with
+another separator (CR, vertical tab, form feed, NEL, line or paragraph separator), the first line
+stays and the others join the second with ` · `, blank lines dropped. The turn list's exit number is not a name and is left alone.
+
+The HUD list's road name is one line (`NameLines.forHud`): the HUD draws a line break as nothing,
+running the two lines together, and shows one line of about 16 digits, then cuts it with its own
+"...". Two lines go out as `line 1 · line 2` when that fits (`hudWidth`, in digit widths: digits
+1, capitals 0.95, lower case 0.75, narrow letters and spaces 0.4, wide 1.25, CJK and Hangul 1.6; at
+most 16), otherwise as line 1 alone, so the HUD's cut never falls in the second line. `patch_hud_smali.py`
+stops the build if any String written into a cluster frame, or the HUD list's bytes, does not come
+straight out of `NameLines` or the name hooks, or if their number (5) changes, so a new text path
+has to be guarded and counted; `build.sh` runs the same check (`check-names`) on the EV tree. The
+other text GPM hands the car (the song title and artist, the connected-phone message) is not a
+navigation name and is not checked.
 
 Day and night (`persist.eg.night_hold`, on at 1): in automatic dimming GPM's night mode
 follows the car's light sensor, which goes dark in a tunnel and under bridges and trees, while the
@@ -99,13 +154,13 @@ in the system log (tag `Leafia`), with the pop-up type and times in ms.
 
 | Path | What |
 |---|---|
-| `src/hud/gpm/src/` | `TurnFormat` (turn, roundabout and ahead formatting), `LaneLogger` (density override), `MediaResume` (music back after a drop), `ConnectivityKey` (the custom key's pop-over), `AaLink` (the connection timing), compiled into GPM |
+| `src/hud/gpm/src/` | `TurnFormat` (turn, roundabout, ahead and AR HUD formatting, smooth distance), `LaneLogger` (density override), `MediaResume` (music back after a drop), `ConnectivityKey` (the custom key's pop-over), `AaLink` (the connection timing), compiled into GPM |
 | `src/hud/gpm/stubs/` | For javac only: `NavigationCluster` (the real class is in the car's `automotive.jar`), and `GalConnectionSession` and `sink/d/d` (GPM's own) |
-| `src/hud/gpm/test/` | `TurnFormatTest`, `LaneLoggerTest`, `MediaResumeTest`, `TbtReplayTest`, `ConnectivityKeyTest` and `AaLinkTest` with small `android.os` shims; `DriveReplayTest`, recorded callbacks in `test/fixtures` (numbers only) replayed in virtual time; `sh src/hud/gpm/test/run.sh` |
+| `src/hud/gpm/test/` | `TurnFormatTest`, `LaneLoggerTest`, `MediaResumeTest`, `TbtReplayTest`, `ConnectivityKeyTest` and `AaLinkTest` with small `android.os` shims; `DriveReplayTest`, recorded callbacks in `test/fixtures` (numbers only) replayed in virtual time; `ClusterBudgetTest` (the sends to the cluster through those drives, by kind and per minute, against the build before the lane box sequence, and no repeats but the named keep-alives); `PerfBudgetTest` (allocation of the bar, on C1 only so every allocation counts); `sh src/hud/gpm/test/run.sh` |
 | `src/hud/navi/src/`, `src/hud/navi/stubs/` | The navigation app's `LaneLogger`, and a `NaviConfig` stub |
 | `src/hud/navi/test/` | `NaviLoggerTest`; `patch_smali_test.py`; `sh src/hud/navi/test/run.sh` |
 | `src/hud/patch_hud_smali.py` | Every hand edit to the apps' own smali (GPM: `GpmNaviTBTManager`, `VideoSink`, `sink/b/l`, `GalReceiver`, `GalReceiverService$ConnectionHandler`, `GalConnectionSession`, `GalConnectionSession$3`, `GalReceiverService$3`, `$6`, `$13`; navigation: `sendClusterData`, status calls), as anchored edits |
-| `src/hud/gpm/test/patch_smali_test.py` | The connection timing's three hooks only add the pass through `AaLink` (nothing of GPM's changes) and refuse other shapes; the `MediaResume` and `ConnectivityKey` hooks; the destination path and the roundabout hand-over to GPM's method; the check of our calls and field references into GPM's classes (run by `src/hud/gpm/test/run.sh`) |
+| `src/hud/gpm/test/patch_smali_test.py` | The connection timing's three hooks only add the pass through `AaLink` (nothing of GPM's changes) and refuse other shapes; the `MediaResume` and `ConnectivityKey` hooks; the destination path and the roundabout hand-over to GPM's method; the name hooks, the turn list's names through `NameLines` and the check that every name sent is; the check of our calls and field references into GPM's classes (run by `src/hud/gpm/test/run.sh`) |
 | `src/hud/build.sh` | The whole rebuild, and the check against the committed set |
 | `src/hud/steps.sh` | The build steps `build.sh` runs (odexdex, baksmali, compile, smali) |
 | `tools/test-hud-build.sh` | Those steps, the smali edit script and `mkdelta.py` on a made-up app, with no stock files (CI): no edits give the base dex back byte for byte, a test edit and a compiled class change only what they should, the delta rebuilds the result |
@@ -117,7 +172,8 @@ are checked by the sha256 of their base text instead of carrying it. The script
 also stops if a class it installs already exists, if an edit calls a method our
 classes don't have, or if our classes or edits name a method or field of the
 app's own classes that the base doesn't have (a stub that drifted); on the car
-that would be a `NoSuchMethodError` or `NoSuchFieldError`.
+that would be a `NoSuchMethodError` or `NoSuchFieldError`, or if a name for the cluster
+or the HUD skips `NameLines` (above).
 
 ## Base
 
@@ -142,7 +198,8 @@ those builds stay:
   and 163 on North American units, else GPM's 81, 82 and 86). The turns-ahead
   rows take ours (`TurnFormat.getAheadType`) in place of `leafiaAheadType`, and
   `start()` asks `leafiaNaExit` once for the right exit's code and tells
-  `TurnFormat.setExitCards`, so every exit card of ours (the rows, the HUD's) follows the same rule. A fork with no
+  `TurnFormat.setExitCards`, so every exit card of ours (the rows, the main
+  card outside the window, the HUD's) follows the same rule. A fork with no
   side gets the fork card (0xac) inside `leafiaRamp0`, where the base sets none.
 - The navigation app's lane-frame drops (0x17ef) while a phone guides, in
   `sendClusterData` and `NativeCall.sendClusterParser`. Both stay.
